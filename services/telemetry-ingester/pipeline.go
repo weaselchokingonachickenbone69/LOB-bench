@@ -5,7 +5,6 @@ import (
 	"log/slog"
 	"time"
 
-	"github.com/trade-eval/telemetry-ingester/anomaly"
 	"github.com/trade-eval/telemetry-ingester/metrics"
 	"github.com/trade-eval/telemetry-ingester/model"
 	"github.com/trade-eval/telemetry-ingester/shadowbook"
@@ -18,20 +17,16 @@ type Pipeline struct {
 	registry  *metrics.Registry
 	timescale *storage.TimescaleWriter
 	redis     *storage.RedisMetricsWriter
-	anomaly   *anomaly.Detector
-	zscore    *anomaly.ZScoreDetector
 	logger    *slog.Logger
 }
 
 // NewPipeline constructs the pipeline.
-func NewPipeline(tw *storage.TimescaleWriter, rw *storage.RedisMetricsWriter, ad *anomaly.Detector, logger *slog.Logger) *Pipeline {
+func NewPipeline(tw *storage.TimescaleWriter, rw *storage.RedisMetricsWriter, logger *slog.Logger) *Pipeline {
 	return &Pipeline{
 		validator: shadowbook.NewCorrectnessValidator(),
 		registry:  metrics.NewRegistry(),
 		timescale: tw,
 		redis:     rw,
-		anomaly:   ad,
-		zscore:    anomaly.NewZScoreDetector(),
 		logger:    logger,
 	}
 }
@@ -50,11 +45,6 @@ func (p *Pipeline) ProcessBatch(events []model.TelemetryEvent) {
 			eventsProcessed.Inc()
 			if results[i].Correct {
 				eventsCorrect.Inc()
-			}
-			if p.anomaly != nil {
-				if reps := p.anomaly.MLInspect(p.zscore, e); len(reps) > 0 {
-					p.anomaly.Publish(context.Background(), reps)
-				}
 			}
 			p.timescale.WriteSample(storage.LatencySample{
 				Time:         time.Unix(0, e.SentAtNs),
@@ -85,12 +75,6 @@ func (p *Pipeline) RunPublishers(ctx context.Context) {
 			p.registry.AdvanceAll()
 			for _, snap := range p.registry.Snapshots() {
 				_ = p.redis.PublishSnapshot(ctx, snap)
-				if p.anomaly != nil {
-					reports := p.anomaly.Inspect(snap)
-					behavior := anomaly.Classify(snap.P50LatencyUs, snap.P99LatencyUs, snap.CorrectnessRate)
-					p.redis.PublishBehavior(ctx, snap.ContestantID, behavior)
-					p.anomaly.Publish(ctx, reports)
-				}
 			}
 		}
 	}

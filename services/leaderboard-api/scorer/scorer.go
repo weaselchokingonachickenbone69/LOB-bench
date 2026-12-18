@@ -44,37 +44,17 @@ type Update struct {
 // Broadcaster receives leaderboard updates.
 type Broadcaster interface{ Broadcast([]byte) }
 
-// CommentaryFn turns successive leaderboards into serialized ticker events.
-type CommentaryFn func(entries []Entry) [][]byte
-
 // Scorer periodically recomputes and broadcasts the leaderboard.
 type Scorer struct {
-	redis      *redis.Client
-	hub        Broadcaster
-	interval   time.Duration
-	logger     *slog.Logger
-	commentary CommentaryFn
-	predictor  *Predictor
+	redis    *redis.Client
+	hub      Broadcaster
+	interval time.Duration
+	logger   *slog.Logger
 }
 
 // New constructs the scorer.
 func New(rdb *redis.Client, hub Broadcaster, interval time.Duration, logger *slog.Logger) *Scorer {
 	return &Scorer{redis: rdb, hub: hub, interval: interval, logger: logger}
-}
-
-// SetCommentary attaches a commentary generator whose events are published
-// alongside leaderboard updates.
-func (s *Scorer) SetCommentary(fn CommentaryFn) { s.commentary = fn }
-
-// SetPredictor attaches a score predictor fed each scoring cycle.
-func (s *Scorer) SetPredictor(p *Predictor) { s.predictor = p }
-
-// GetPrediction returns the projected outcome for a contestant.
-func (s *Scorer) GetPrediction(contestantID string) Prediction {
-	if s.predictor == nil {
-		return Prediction{ContestantID: contestantID}
-	}
-	return s.predictor.Predict(contestantID)
 }
 
 // Run recomputes + broadcasts on a ticker until ctx is done.
@@ -93,9 +73,6 @@ func (s *Scorer) Run(ctx context.Context) {
 			if err != nil {
 				continue
 			}
-			if s.predictor != nil {
-				s.predictor.Record(entries)
-			}
 			upd := Update{Type: "leaderboard_update", Timestamp: time.Now().UnixMilli(), Entries: entries}
 			if b, err := json.Marshal(upd); err == nil {
 				// Publish to Redis only; every pod's hub (including this one)
@@ -103,13 +80,6 @@ func (s *Scorer) Run(ctx context.Context) {
 				// double-broadcast on the scorer's own pod.
 				s.redis.Set(ctx, "leaderboard:cached", b, 2*time.Second)
 				s.redis.Publish(ctx, "leaderboard:updates", b)
-			}
-			if s.commentary != nil {
-				for _, evt := range s.commentary(entries) {
-					s.redis.Publish(ctx, "leaderboard:updates", evt)
-					s.redis.LPush(ctx, "ticker:events", evt)
-					s.redis.LTrim(ctx, "ticker:events", 0, 49)
-				}
 			}
 		}
 	}

@@ -4,12 +4,10 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"log/slog"
 	"net/http"
 	"os"
 	"os/signal"
-	"strings"
 	"syscall"
 	"time"
 
@@ -18,7 +16,6 @@ import (
 
 	"github.com/trade-eval/leaderboard-api/admin"
 	"github.com/trade-eval/leaderboard-api/api"
-	"github.com/trade-eval/leaderboard-api/commentary"
 	"github.com/trade-eval/leaderboard-api/hub"
 	"github.com/trade-eval/leaderboard-api/middleware"
 	"github.com/trade-eval/leaderboard-api/pubsub"
@@ -48,18 +45,6 @@ func run() error {
 	go h.Run()
 
 	sc := scorer.New(rdb, h, time.Duration(cfg.UpdateIntervalMs)*time.Millisecond, logger)
-	gen := commentary.New()
-	sc.SetCommentary(func(entries []scorer.Entry) [][]byte {
-		evs := gen.Diff(entries)
-		out := make([][]byte, 0, len(evs))
-		for _, e := range evs {
-			if b, err := json.Marshal(e); err == nil {
-				out = append(out, b)
-			}
-		}
-		return out
-	})
-	sc.SetPredictor(scorer.NewPredictor())
 	go sc.Run(ctx)
 
 	sub := pubsub.New(rdb, h)
@@ -76,7 +61,7 @@ func run() error {
 	mux.HandleFunc("/readyz", handlers.Health)
 	mux.HandleFunc("/v1/leaderboard", handlers.GetLeaderboard)
 	mux.HandleFunc("/v1/health", handlers.Health)
-	mux.HandleFunc("/v1/contestants/", contestantRouter(handlers))
+	mux.HandleFunc("/v1/contestants/", handlers.GetAnomalies)
 	mux.HandleFunc("/admin/v1/leaderboard/freeze", adminH.Auth(adminH.Freeze))
 	mux.HandleFunc("/admin/v1/leaderboard/unfreeze", adminH.Auth(adminH.Unfreeze))
 	mux.HandleFunc("/admin/v1/contestants/disqualify", adminH.Auth(adminH.Disqualify))
@@ -102,18 +87,4 @@ func run() error {
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 	return srv.Shutdown(shutdownCtx)
-}
-
-// contestantRouter dispatches /v1/contestants/{id}/{anomalies|insights}.
-func contestantRouter(h *api.Handlers) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		switch {
-		case strings.HasSuffix(r.URL.Path, "/insights"):
-			h.GetInsights(w, r)
-		case strings.HasSuffix(r.URL.Path, "/prediction"):
-			h.GetPrediction(w, r)
-		default:
-			h.GetAnomalies(w, r)
-		}
-	}
 }

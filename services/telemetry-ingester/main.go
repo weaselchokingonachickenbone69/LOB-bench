@@ -15,7 +15,6 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/redis/go-redis/v9"
 
-	"github.com/trade-eval/telemetry-ingester/anomaly"
 	"github.com/trade-eval/telemetry-ingester/api"
 	tikafka "github.com/trade-eval/telemetry-ingester/kafka"
 	"github.com/trade-eval/telemetry-ingester/storage"
@@ -46,9 +45,8 @@ func run() error {
 
 	tw := storage.NewTimescaleWriter(pool, cfg.BatchSize, logger)
 	rw := storage.NewRedisMetricsWriter(rdb)
-	ad := anomaly.NewDetector(rdb)
 
-	pipeline := NewPipeline(tw, rw, ad, logger)
+	pipeline := NewPipeline(tw, rw, logger)
 
 	stopCh := make(chan struct{})
 	bufferDone := make(chan struct{})

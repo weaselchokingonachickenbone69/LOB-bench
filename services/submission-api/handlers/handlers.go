@@ -17,7 +17,6 @@ type Deps struct {
 	Submissions     repository.SubmissionRepository
 	Tests           repository.TestRepository
 	Contestants     repository.ContestantRepository
-	Webhooks        repository.WebhookRepository
 	Minio           *minio.Client
 	Redis           *redis.Client
 	Producer        *kafka.Producer

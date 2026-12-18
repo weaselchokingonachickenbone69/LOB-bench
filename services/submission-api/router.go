@@ -41,8 +41,6 @@ func buildRouter(logger *slog.Logger, h *handlers.Handlers, contestants reposito
 		pr.Get("/v1/submissions/{id}/logs", h.GetSubmissionLogs)
 		pr.Post("/v1/tests", h.CreateTest)
 		pr.Get("/v1/tests/{id}", h.GetTest)
-		pr.Post("/v1/webhooks", h.CreateWebhook)
-		pr.Get("/v1/webhooks", h.ListWebhooks)
 	})
 
 	return r

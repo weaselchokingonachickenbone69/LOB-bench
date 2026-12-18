@@ -60,14 +60,12 @@ func run() error {
 	submissions := repository.NewPostgresSubmissionRepository(pool)
 	tests := repository.NewPostgresTestRepository(pool)
 	contestants := repository.NewPostgresContestantRepository(pool, rdb)
-	webhooks := repository.NewPostgresWebhookRepository(pool)
 
 	h := handlers.New(handlers.Deps{
 		Logger:          logger,
 		Submissions:     submissions,
 		Tests:           tests,
 		Contestants:     contestants,
-		Webhooks:        webhooks,
 		Minio:           mc,
 		Redis:           rdb,
 		Producer:        producer,
