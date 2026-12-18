@@ -1,6 +1,6 @@
-# trade-eval-platform docker-compose - local development stack
-# Start infrastructure: docker compose up -d kafka redis minio timescaledb postgres
-# Init one-shots:       docker compose up kafka-init minio-init
+# LOB-bench docker-compose - local development stack
+# Start infrastructure: docker compose up -d kafka redis timescaledb
+# Init one-shots:       docker compose up kafka-init db-migrate
 #
 # Every service gets the shared dev environment below. Values can be overridden
 # through a .env file in this directory; without one the defaults work as-is,
@@ -9,22 +9,13 @@
 x-dev-env: &dev-env
   KAFKA_BROKERS: ${KAFKA_BROKERS:-kafka:9092}
   BUILD_JOBS_TOPIC: ${BUILD_JOBS_TOPIC:-build-jobs}
-  ORCHESTRATOR_EVENTS_TOPIC: ${ORCHESTRATOR_EVENTS_TOPIC:-orchestrator-events}
+  TEST_COMMANDS_TOPIC: ${TEST_COMMANDS_TOPIC:-test-commands}
   BOT_TELEMETRY_TOPIC: ${BOT_TELEMETRY_TOPIC:-bot-telemetry}
-  LEADERBOARD_UPDATES_TOPIC: ${LEADERBOARD_UPDATES_TOPIC:-leaderboard-updates}
-  SUBMISSIONS_TOPIC: ${SUBMISSIONS_TOPIC:-submissions}
   REDIS_URL: ${REDIS_URL:-redis:6379}
-  MINIO_ENDPOINT: ${MINIO_ENDPOINT:-minio:9000}
-  MINIO_ACCESS_KEY: ${MINIO_ACCESS_KEY:-minioadmin}
-  MINIO_SECRET_KEY: ${MINIO_SECRET_KEY:-minioadmin}
-  MINIO_BUCKET: ${MINIO_BUCKET:-submissions}
-  MINIO_USE_SSL: ${MINIO_USE_SSL:-false}
-  TIMESCALE_DSN: ${TIMESCALE_DSN:-postgres://postgres:postgres@timescaledb:5432/tradeeval?sslmode=disable}
-  # In-network DSN; deliberately not read from .env, whose value targets the
-  # host-mapped port (5433) and is wrong inside a container.
-  ORCHESTRATOR_DB_DSN: postgres://postgres:postgres@postgres:5432/orchestrator?sslmode=disable
+  # In-network DSN; deliberately not read from .env if it targets localhost.
+  DATABASE_DSN: postgres://postgres:postgres@timescaledb:5432/lob_bench?sslmode=disable
   SUBMISSION_API_PORT: ${SUBMISSION_API_PORT:-8080}
-  MAX_UPLOAD_SIZE_MB: ${MAX_UPLOAD_SIZE_MB:-50}
+  MAX_UPLOAD_SIZE_MB: ${MAX_UPLOAD_SIZE_MB:-5}
   MAX_CONCURRENT_BUILDS: ${MAX_CONCURRENT_BUILDS:-3}
   BUILD_TIMEOUT_SECONDS: ${BUILD_TIMEOUT_SECONDS:-120}
   WORK_DIR: ${WORK_DIR:-/tmp/builds}
@@ -44,7 +35,7 @@ x-dev-env: &dev-env
   MAX_WEBSOCKET_CONNECTIONS: ${MAX_WEBSOCKET_CONNECTIONS:-10000}
   SANDBOX_MEMORY_LIMIT: ${SANDBOX_MEMORY_LIMIT:-512m}
   SANDBOX_CPU_CORES: ${SANDBOX_CPU_CORES:-2,3}
-  CONTESTANT_NETWORK: ${CONTESTANT_NETWORK:-alphaexchange_contestant-isolated}
+  CONTESTANT_NETWORK: ${CONTESTANT_NETWORK:-lob-bench-contestant-isolated}
   ADMIN_API_KEY: ${ADMIN_API_KEY:-admin-dev-key-change-in-production}
   ENVIRONMENT: ${ENVIRONMENT:-development}
   LOG_LEVEL: ${LOG_LEVEL:-info}
@@ -55,7 +46,7 @@ services:
   # ── Kafka (KRaft mode - no Zookeeper) ──────────────────────────────────────
   kafka:
     image: confluentinc/cp-kafka:7.6.0
-    container_name: trade-eval-kafka
+    container_name: lob-bench-kafka
     ports:
       - "9092:9092"
     environment:
@@ -80,12 +71,12 @@ services:
     volumes:
       - kafka-data:/var/lib/kafka/data
     networks:
-      - trade-eval-net
+      - lob-bench-net
 
   # ── Kafka Init (one-shot topic creation) ───────────────────────────────────
   kafka-init:
     image: confluentinc/cp-kafka:7.6.0
-    container_name: trade-eval-kafka-init
+    container_name: lob-bench-kafka-init
     depends_on:
       kafka:
         condition: service_healthy
@@ -96,23 +87,20 @@ services:
         /bin/kafka-topics --bootstrap-server kafka:9092 --list
 
         echo 'Creating topics...'
-        /bin/kafka-topics --bootstrap-server kafka:9092 --create --if-not-exists --topic submissions --partitions 4 --replication-factor 1
         /bin/kafka-topics --bootstrap-server kafka:9092 --create --if-not-exists --topic build-jobs --partitions 4 --replication-factor 1
-        /bin/kafka-topics --bootstrap-server kafka:9092 --create --if-not-exists --topic orchestrator-events --partitions 4 --replication-factor 1
+        /bin/kafka-topics --bootstrap-server kafka:9092 --create --if-not-exists --topic test-commands --partitions 4 --replication-factor 1
         /bin/kafka-topics --bootstrap-server kafka:9092 --create --if-not-exists --topic bot-telemetry --partitions 16 --replication-factor 1
-        /bin/kafka-topics --bootstrap-server kafka:9092 --create --if-not-exists --topic leaderboard-updates --partitions 2 --replication-factor 1
-        /bin/kafka-topics --bootstrap-server kafka:9092 --create --if-not-exists --topic telemetry-anomalies --partitions 2 --replication-factor 1
 
         echo 'All topics created.'
         /bin/kafka-topics --bootstrap-server kafka:9092 --list
       "
     networks:
-      - trade-eval-net
+      - lob-bench-net
 
   # ── Redis ──────────────────────────────────────────────────────────────────
   redis:
     image: redis:7.2-alpine
-    container_name: trade-eval-redis
+    container_name: lob-bench-redis
     ports:
       - "6379:6379"
     command: redis-server --appendonly yes --maxmemory 512mb --maxmemory-policy allkeys-lru
@@ -124,122 +112,57 @@ services:
     volumes:
       - redis-data:/data
     networks:
-      - trade-eval-net
+      - lob-bench-net
 
-  # ── MinIO (S3-compatible object storage) ───────────────────────────────────
-  minio:
-    image: minio/minio:latest
-    container_name: trade-eval-minio
-    ports:
-      - "9000:9000"
-      - "9001:9001"
-    environment:
-      MINIO_ROOT_USER: minioadmin
-      MINIO_ROOT_PASSWORD: minioadmin
-    command: server /data --console-address ":9001"
-    healthcheck:
-      test: ["CMD", "curl", "-f", "http://localhost:9000/minio/health/live"]
-      interval: 10s
-      timeout: 5s
-      retries: 5
-    volumes:
-      - minio-data:/data
-    networks:
-      - trade-eval-net
-
-  # ── MinIO Init (one-shot bucket creation) ──────────────────────────────────
-  minio-init:
-    image: minio/mc:latest
-    container_name: trade-eval-minio-init
-    depends_on:
-      minio:
-        condition: service_healthy
-    restart: "no"
-    entrypoint: >
-      /bin/sh -c "
-        mc alias set local http://minio:9000 minioadmin minioadmin &&
-        mc mb --ignore-existing local/submissions &&
-        echo 'MinIO bucket created.'
-      "
-    networks:
-      - trade-eval-net
-
-  # ── TimescaleDB (telemetry + time-series data) ────────────────────────────
+  # ── TimescaleDB (Postgres 16 + hypertables) ────────────────────────────────
   timescaledb:
     image: timescale/timescaledb:latest-pg16
-    container_name: trade-eval-timescaledb
+    container_name: lob-bench-timescaledb
     ports:
-      - "5434:5432"
+      - "5432:5432"
     environment:
       POSTGRES_USER: postgres
       POSTGRES_PASSWORD: postgres
-      POSTGRES_DB: tradeeval
+      POSTGRES_DB: lob_bench
     command: postgres -c shared_preload_libraries=timescaledb
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U postgres -d tradeeval -h 127.0.0.1"]
+      test: ["CMD-SHELL", "pg_isready -U postgres -d lob_bench -h 127.0.0.1"]
       interval: 5s
       timeout: 5s
       retries: 15
     volumes:
       - timescaledb-data:/var/lib/postgresql/data
     networks:
-      - trade-eval-net
+      - lob-bench-net
 
-  # ── Postgres (orchestrator state DB) ───────────────────────────────────────
-  postgres:
-    image: postgres:16-alpine
-    container_name: trade-eval-postgres
-    ports:
-      - "5433:5432"
-    environment:
-      POSTGRES_USER: postgres
-      POSTGRES_PASSWORD: postgres
-      POSTGRES_DB: orchestrator
-    healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U postgres -d orchestrator -h 127.0.0.1"]
-      interval: 5s
-      timeout: 5s
-      retries: 15
-    volumes:
-      - postgres-data:/var/lib/postgresql/data
-    networks:
-      - trade-eval-net
-
-  # ── DB migrate (one-shot: applies SQL to both databases) ───────────────────
+  # ── DB migrate (one-shot: applies SQL migrations to TimescaleDB) ───────────
   db-migrate:
     image: postgres:16-alpine
-    container_name: trade-eval-db-migrate
+    container_name: lob-bench-db-migrate
     depends_on:
       timescaledb:
         condition: service_healthy
-      postgres:
-        condition: service_healthy
     restart: "no"
     volumes:
-      - ./services/telemetry-ingester/migrations:/migrations/timescale:ro
-      - ./services/submission-api/migrations:/migrations/orchestrator:ro
+      - ./migrations:/migrations:ro
       - ./scripts/local-dev/seed.sql:/seed.sql:ro
     entrypoint: >
       /bin/sh -c "
         set -e
-        until pg_isready -h timescaledb -p 5432 -U postgres -d tradeeval; do echo 'waiting for timescaledb'; sleep 2; done
-        until pg_isready -h postgres -p 5432 -U postgres -d orchestrator; do echo 'waiting for postgres'; sleep 2; done
-        for f in $$(ls /migrations/timescale/*.sql | sort); do
-          echo applying $$f; psql 'postgres://postgres:postgres@timescaledb:5432/tradeeval?sslmode=disable' -v ON_ERROR_STOP=1 -f $$f;
+        until pg_isready -h timescaledb -p 5432 -U postgres -d lob_bench; do echo 'waiting for timescaledb'; sleep 2; done
+        for f in $$(ls /migrations/*.sql | sort); do
+          echo applying $$f; psql 'postgres://postgres:postgres@timescaledb:5432/lob_bench?sslmode=disable' -v ON_ERROR_STOP=1 -f $$f;
         done
-        for f in $$(ls /migrations/orchestrator/*.sql | sort); do
-          echo applying $$f; psql 'postgres://postgres:postgres@postgres:5432/orchestrator?sslmode=disable' -v ON_ERROR_STOP=1 -f $$f;
-        done
-        psql 'postgres://postgres:postgres@postgres:5432/orchestrator?sslmode=disable' -f /seed.sql || true
+        psql 'postgres://postgres:postgres@timescaledb:5432/lob_bench?sslmode=disable' -f /seed.sql || true
         echo 'migrations + seed complete'
       "
     networks:
-      - trade-eval-net
+      - lob-bench-net
 
   # ── Submission API ─────────────────────────────────────────────────────────
   submission-api:
     build: ./services/submission-api
-    container_name: trade-eval-submission-api
+    container_name: lob-bench-submission-api
     ports:
       - "8080:8080"
     env_file:
@@ -256,17 +179,15 @@ services:
         condition: service_completed_successfully
       redis:
         condition: service_healthy
-      minio:
-        condition: service_healthy
     healthcheck:
       disable: true
     networks:
-      - trade-eval-net
+      - lob-bench-net
 
   # ── Build Worker ───────────────────────────────────────────────────────────
   build-worker:
     build: ./services/build-worker
-    container_name: trade-eval-build-worker
+    container_name: lob-bench-build-worker
     user: root
     env_file:
       - path: .env
@@ -288,17 +209,17 @@ services:
         condition: service_healthy
       kafka-init:
         condition: service_completed_successfully
-    # On both networks: trade-eval-net to reach Kafka and the databases,
+    # On both networks: lob-bench-net to reach Kafka and TimescaleDB,
     # contestant-isolated to reach the sandbox by container address. Contestant
     # containers themselves are launched only on contestant-isolated.
     networks:
-      - trade-eval-net
+      - lob-bench-net
       - contestant-isolated
 
   # ── Orchestrator ───────────────────────────────────────────────────────────
   orchestrator:
     build: ./services/orchestrator
-    container_name: trade-eval-orchestrator
+    container_name: lob-bench-orchestrator
     ports:
       - "8082:8082"
     env_file:
@@ -317,12 +238,12 @@ services:
       redis:
         condition: service_healthy
     networks:
-      - trade-eval-net
+      - lob-bench-net
 
   # ── Bot Fleet ──────────────────────────────────────────────────────────────
   bot-fleet:
     build: ./services/bot-fleet
-    container_name: trade-eval-bot-fleet
+    container_name: lob-bench-bot-fleet
     ports:
       - "8085:8082"
     env_file:
@@ -336,16 +257,16 @@ services:
         condition: service_healthy
       kafka-init:
         condition: service_completed_successfully
-    # Both networks: trade-eval-net for Kafka, contestant-isolated to drive the
+    # Both networks: lob-bench-net for Kafka, contestant-isolated to drive the
     # contestant sandbox by container address.
     networks:
-      - trade-eval-net
+      - lob-bench-net
       - contestant-isolated
 
   # ── Telemetry Ingester ─────────────────────────────────────────────────────
   telemetry-ingester:
     build: ./services/telemetry-ingester
-    container_name: trade-eval-telemetry-ingester
+    container_name: lob-bench-telemetry-ingester
     ports:
       - "8083:8083"
     env_file:
@@ -364,12 +285,12 @@ services:
       redis:
         condition: service_healthy
     networks:
-      - trade-eval-net
+      - lob-bench-net
 
   # ── Leaderboard API ────────────────────────────────────────────────────────
   leaderboard-api:
     build: ./services/leaderboard-api
-    container_name: trade-eval-leaderboard-api
+    container_name: lob-bench-leaderboard-api
     ports:
       - "8084:8084"
     env_file:
@@ -382,25 +303,26 @@ services:
       redis:
         condition: service_healthy
     networks:
-      - trade-eval-net
+      - lob-bench-net
 
   # ── Frontend ───────────────────────────────────────────────────────────────
   frontend:
     build: ./frontend
-    container_name: trade-eval-frontend
+    container_name: lob-bench-frontend
     ports:
       - "3000:80"
     depends_on:
       - submission-api
       - leaderboard-api
     networks:
-      - trade-eval-net
+      - lob-bench-net
 
 # ── Networks ───────────────────────────────────────────────────────────────────
 networks:
-  trade-eval-net:
+  lob-bench-net:
     driver: bridge
   contestant-isolated:
+    name: lob-bench-contestant-isolated
     driver: bridge
     internal: true
 
@@ -408,6 +330,4 @@ networks:
 volumes:
   kafka-data:
   redis-data:
-  minio-data:
   timescaledb-data:
-  postgres-data:

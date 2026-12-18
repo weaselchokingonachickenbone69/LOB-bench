@@ -1,18 +1,18 @@
 version: "3.8"
 
 networks:
-  trade-eval-net:
+  lob-bench-contestant-isolated:
     external: true
-    name: alphaexchange_trade-eval-net
+    name: lob-bench-contestant-isolated
 
 services:
   contestant-live:
-    image: trade-eval-contestant:sub_019eb81a-f1dd-7bbd-a7b6-12593bd2b66c
+    image: lob-bench-contestant:sub_019eb81a-f1dd-7bbd-a7b6-12593bd2b66c
     container_name: contestant-live
     networks:
-      - trade-eval-net
+      - lob-bench-contestant-isolated
     labels:
-      - "trade-eval=contestant"
+      - "lob-bench=contestant"
       - "submission-id=sub_019eb81a-f1dd-7bbd-a7b6-12593bd2b66c"
     mem_limit: 512m
     memswap_limit: 512m

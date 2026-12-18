@@ -1,17 +1,16 @@
 # Lightweight dev stack - infrastructure only.
 # Run services locally with: cd services/<name> && go run .
-# Requires .env.dev file with localhost-based connection strings.
 #
 # Usage:
 #   docker compose -f docker-compose.dev.yml up -d
-#   docker compose -f docker-compose.dev.yml up kafka-init minio-init
+#   docker compose -f docker-compose.dev.yml up kafka-init
 
 services:
 
   # ── Kafka (KRaft mode - no Zookeeper) ──────────────────────────────────────
   kafka:
     image: confluentinc/cp-kafka:7.6.0
-    container_name: trade-eval-kafka
+    container_name: lob-bench-kafka
     ports:
       - "9092:9092"
     environment:
@@ -37,12 +36,12 @@ services:
     volumes:
       - kafka-data:/var/lib/kafka/data
     networks:
-      - trade-eval-net
+      - lob-bench-net
 
   # ── Kafka Init (one-shot topic creation) ───────────────────────────────────
   kafka-init:
     image: confluentinc/cp-kafka:7.6.0
-    container_name: trade-eval-kafka-init
+    container_name: lob-bench-kafka-init
     depends_on:
       kafka:
         condition: service_healthy
@@ -53,23 +52,20 @@ services:
         kafka-topics.sh --bootstrap-server kafka:9092 --list
 
         echo 'Creating topics...'
-        kafka-topics.sh --bootstrap-server kafka:9092 --create --if-not-exists --topic submissions --partitions 4 --replication-factor 1
         kafka-topics.sh --bootstrap-server kafka:9092 --create --if-not-exists --topic build-jobs --partitions 4 --replication-factor 1
-        kafka-topics.sh --bootstrap-server kafka:9092 --create --if-not-exists --topic orchestrator-events --partitions 4 --replication-factor 1
+        kafka-topics.sh --bootstrap-server kafka:9092 --create --if-not-exists --topic test-commands --partitions 4 --replication-factor 1
         kafka-topics.sh --bootstrap-server kafka:9092 --create --if-not-exists --topic bot-telemetry --partitions 16 --replication-factor 1
-        kafka-topics.sh --bootstrap-server kafka:9092 --create --if-not-exists --topic leaderboard-updates --partitions 2 --replication-factor 1
-        kafka-topics.sh --bootstrap-server kafka:9092 --create --if-not-exists --topic telemetry-anomalies --partitions 2 --replication-factor 1
 
         echo 'All topics created.'
         kafka-topics.sh --bootstrap-server kafka:9092 --list
       "
     networks:
-      - trade-eval-net
+      - lob-bench-net
 
   # ── Redis ──────────────────────────────────────────────────────────────────
   redis:
     image: redis:7.2-alpine
-    container_name: trade-eval-redis
+    container_name: lob-bench-redis
     ports:
       - "6379:6379"
     command: redis-server --appendonly yes --maxmemory 512mb --maxmemory-policy allkeys-lru
@@ -81,96 +77,36 @@ services:
     volumes:
       - redis-data:/data
     networks:
-      - trade-eval-net
+      - lob-bench-net
 
-  # ── MinIO (S3-compatible object storage) ───────────────────────────────────
-  minio:
-    image: minio/minio:latest
-    container_name: trade-eval-minio
-    ports:
-      - "9000:9000"
-      - "9001:9001"
-    environment:
-      MINIO_ROOT_USER: minioadmin
-      MINIO_ROOT_PASSWORD: minioadmin
-    command: server /data --console-address ":9001"
-    healthcheck:
-      test: ["CMD", "curl", "-f", "http://localhost:9000/minio/health/live"]
-      interval: 10s
-      timeout: 5s
-      retries: 5
-    volumes:
-      - minio-data:/data
-    networks:
-      - trade-eval-net
-
-  # ── MinIO Init (one-shot bucket creation) ──────────────────────────────────
-  minio-init:
-    image: minio/mc:latest
-    container_name: trade-eval-minio-init
-    depends_on:
-      minio:
-        condition: service_healthy
-    restart: "no"
-    command: >
-      /bin/sh -c "
-        mc alias set local http://minio:9000 minioadmin minioadmin
-        mc mb --ignore-existing local/submissions
-        echo 'MinIO bucket created.'
-      "
-    networks:
-      - trade-eval-net
-
-  # ── TimescaleDB (telemetry + time-series data) ────────────────────────────
+  # ── TimescaleDB (Postgres 16 + hypertables) ────────────────────────────────
   timescaledb:
     image: timescale/timescaledb:latest-pg16
-    container_name: trade-eval-timescaledb
+    container_name: lob-bench-timescaledb
     ports:
       - "5432:5432"
     environment:
       POSTGRES_USER: postgres
       POSTGRES_PASSWORD: postgres
-      POSTGRES_DB: tradeeval
+      POSTGRES_DB: lob_bench
     command: postgres -c shared_preload_libraries=timescaledb
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U postgres -d tradeeval"]
+      test: ["CMD-SHELL", "pg_isready -U postgres -d lob_bench"]
       interval: 5s
       timeout: 5s
       retries: 10
     volumes:
       - timescaledb-data:/var/lib/postgresql/data
     networks:
-      - trade-eval-net
-
-  # ── Postgres (orchestrator state DB) ───────────────────────────────────────
-  postgres:
-    image: postgres:16-alpine
-    container_name: trade-eval-postgres
-    ports:
-      - "5433:5432"
-    environment:
-      POSTGRES_USER: postgres
-      POSTGRES_PASSWORD: postgres
-      POSTGRES_DB: orchestrator
-    healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U postgres -d orchestrator"]
-      interval: 5s
-      timeout: 5s
-      retries: 10
-    volumes:
-      - postgres-data:/var/lib/postgresql/data
-    networks:
-      - trade-eval-net
+      - lob-bench-net
 
 # ── Networks ───────────────────────────────────────────────────────────────────
 networks:
-  trade-eval-net:
+  lob-bench-net:
     driver: bridge
 
 # ── Volumes ────────────────────────────────────────────────────────────────────
 volumes:
   kafka-data:
   redis-data:
-  minio-data:
   timescaledb-data:
-  postgres-data:

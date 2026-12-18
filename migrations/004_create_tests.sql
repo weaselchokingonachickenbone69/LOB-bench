@@ -4,11 +4,14 @@ CREATE TABLE IF NOT EXISTS tests (
     contestant_id            TEXT        NOT NULL,
     status                   TEXT        NOT NULL DEFAULT 'pending',
     -- status values: pending, running, stopping, completed, failed
+    duration_seconds         INT         NOT NULL DEFAULT 300,
+    target_ip                TEXT,
+    target_port              INT,
     started_at               TIMESTAMPTZ,
     ended_at                 TIMESTAMPTZ,
     final_score              DOUBLE PRECISION,
     failure_reason           TEXT,
-    orchestrator_instance_id TEXT,   -- owning orchestrator, for crash recovery
+    orchestrator_instance_id TEXT,        -- owning orchestrator, for crash recovery
     last_heartbeat_at        TIMESTAMPTZ, -- for orphan detection
     created_at               TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     updated_at               TIMESTAMPTZ NOT NULL DEFAULT NOW()

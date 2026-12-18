@@ -1,4 +1,4 @@
-.PHONY: dev up down restart logs migrate seed run-all build test test-race test-integration bench lint lint-fix proto template smoke-test verify security-scan clean help
+.PHONY: dev up down restart logs migrate seed run-all build test test-race test-integration bench lint lint-fix template smoke-test verify security-scan clean help
 
 SERVICES := submission-api build-worker orchestrator bot-fleet telemetry-ingester leaderboard-api
 
@@ -19,18 +19,18 @@ logs: ## Tail logs for a service: make logs SVC=submission-api
 	docker compose logs -f $(SVC)
 
 # Database
-migrate: ## Apply SQL migrations to both databases
+migrate: ## Apply SQL migrations to TimescaleDB
 	bash scripts/local-dev/migrate.sh
 
 seed: ## Seed local contestants
-	psql "$${ORCHESTRATOR_DB_DSN:-postgres://postgres:postgres@localhost:5433/orchestrator?sslmode=disable}" -f scripts/local-dev/seed.sql
+	psql "$${DATABASE_DSN:-postgres://postgres:postgres@localhost:5432/lob_bench?sslmode=disable}" -f scripts/local-dev/seed.sql
 
 # Build
 build: ## Build Docker images for all services
 	@for svc in $(SERVICES); do \
 		if [ -f services/$$svc/Dockerfile ]; then \
 			echo "Building $$svc..."; \
-			docker build -t trade-eval/$$svc:latest services/$$svc || exit 1; \
+			docker build -t lob-bench/$$svc:latest services/$$svc || exit 1; \
 		fi; \
 	done
 	cd frontend && npm run build
@@ -64,10 +64,6 @@ lint: ## Run go vet (and golangci-lint if installed)
 
 lint-fix:
 	@command -v golangci-lint >/dev/null 2>&1 && golangci-lint run --fix ./... || true
-
-# Protobuf
-proto: ## Regenerate protobuf Go code
-	cd proto && ./generate.sh
 
 # Templates
 template: ## Generate a contestant starter: make template LANG=cpp

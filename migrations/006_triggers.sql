@@ -16,6 +16,3 @@ DROP TRIGGER IF EXISTS trg_tests_updated_at ON tests;
 CREATE TRIGGER trg_tests_updated_at
     BEFORE UPDATE ON tests
     FOR EACH ROW EXECUTE FUNCTION set_updated_at();
-
--- contestants only has created_at, but we add the trigger guard for symmetry
--- by adding an updated_at column if a future migration needs it. No-op today.
