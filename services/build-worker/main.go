@@ -12,8 +12,6 @@ import (
 
 	"github.com/docker/docker/client"
 	"github.com/jackc/pgx/v5/pgxpool"
-	"github.com/minio/minio-go/v7"
-	"github.com/minio/minio-go/v7/pkg/credentials"
 	"github.com/redis/go-redis/v9"
 
 	"github.com/trade-eval/build-worker/security"
@@ -35,7 +33,7 @@ func run() error {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
 	defer stop()
 
-	pool, err := pgxpool.New(ctx, cfg.OrchestratorDBDSN)
+	pool, err := pgxpool.New(ctx, cfg.DatabaseDSN)
 	if err != nil {
 		return err
 	}
@@ -43,14 +41,6 @@ func run() error {
 
 	rdb := redis.NewClient(&redis.Options{Addr: cfg.RedisURL})
 	defer rdb.Close()
-
-	mc, err := minio.New(cfg.MinIOEndpoint, &minio.Options{
-		Creds:  credentials.NewStaticV4(cfg.MinIOAccessKey, cfg.MinIOSecretKey, ""),
-		Secure: false,
-	})
-	if err != nil {
-		return err
-	}
 
 	dockerCli, err := client.NewClientWithOpts(
 		client.WithHost(cfg.DockerHost),
@@ -64,12 +54,11 @@ func run() error {
 	producer := NewProducer(cfg.KafkaBrokers)
 	defer producer.Close()
 
-	cm := NewContainerManager(dockerCli, pool, rdb, logger)
+	cm := NewContainerManager(dockerCli, pool, rdb, producer, cfg.TestCommandsTopic, logger)
 	worker := &Worker{
 		cfg:      cfg,
 		logger:   logger,
 		docker:   dockerCli,
-		minio:    mc,
 		pool:     pool,
 		redis:    rdb,
 		producer: producer,

@@ -153,3 +153,17 @@ func TestBuildSecurityOpt_FailsClosed(t *testing.T) {
 		}
 	})
 }
+
+func TestParseMemLimitMB(t *testing.T) {
+	cases := map[string]int64{
+		"512m": 512,
+		"512":  512,
+		"1g":   1024,
+		"bad":  512,
+	}
+	for in, want := range cases {
+		if got := parseMemLimitMB(in); got != want {
+			t.Errorf("parseMemLimitMB(%q) = %d, want %d", in, got, want)
+		}
+	}
+}

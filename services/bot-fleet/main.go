@@ -32,13 +32,13 @@ func run() error {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
 	defer stop()
 
-	producer := telemetry.NewProducer(cfg.KafkaBrokers, cfg.TelemetryTopic)
-	defer producer.Close()
-
 	m := metrics.New()
 	hs := health.NewServer()
 
-	consumer := NewConsumer(cfg, producer, logger)
+	producer := telemetry.NewProducer(cfg.KafkaBrokers, cfg.TelemetryTopic, m)
+	defer producer.Close()
+
+	consumer := NewConsumer(cfg, producer, m, logger)
 	defer consumer.Close()
 
 	srv := &http.Server{Addr: ":" + cfg.MetricsPort, Handler: hs.Handler(m.Handler())}
@@ -49,7 +49,7 @@ func run() error {
 	}()
 
 	hs.SetReady(true)
-	logger.Info("bot-fleet consuming", "topic", cfg.OrchEventsTopic, "metrics_port", cfg.MetricsPort)
+	logger.Info("bot-fleet consuming", "topic", cfg.TestCommandsTopic, "metrics_port", cfg.MetricsPort)
 
 	errCh := make(chan error, 1)
 	go func() { errCh <- consumer.Run(ctx) }()

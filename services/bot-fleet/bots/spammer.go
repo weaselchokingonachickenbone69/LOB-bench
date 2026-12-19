@@ -14,7 +14,7 @@ func runSpammer(ctx context.Context, botID string, d Deps) {
 			return
 		case <-time.After(jitter(time.Millisecond, 0.5)):
 		}
-		if !d.Breaker.Allow() {
+		if !d.allowBreaker() {
 			continue
 		}
 
@@ -27,7 +27,7 @@ func runSpammer(ctx context.Context, botID string, d Deps) {
 		resp, _, err := d.Client.SubmitOrder(ctx, client.OrderRequest{OrderID: oid, Type: "LIMIT_BUY", Price: price, Quantity: 1})
 		acked := time.Now().UnixNano()
 		timedOut := err == client.ErrTimedOut
-		d.Breaker.Record(err == nil)
+		d.recordBreaker(err == nil)
 		expected := ExpectedFill{Status: "PENDING"}
 		correct := resp.Status == "PENDING" || resp.Status == "FILLED" || resp.Status == "PARTIAL"
 		d.measureAndEmit(seq, PhaseLoad, oid, botID, "spammer", "LIMIT_BUY", sent, acked, price, 1, expected, resp.Status, resp.FilledPrice, resp.FilledQuantity, correct && !timedOut, timedOut)
@@ -38,7 +38,7 @@ func runSpammer(ctx context.Context, botID string, d Deps) {
 		cresp, _, cerr := d.Client.CancelOrder(ctx, oid)
 		cacked := time.Now().UnixNano()
 		ctimedOut := cerr == client.ErrTimedOut
-		d.Breaker.Record(cerr == nil)
+		d.recordBreaker(cerr == nil)
 		ccorrect := cresp.Status == "CANCELLED" || cresp.Status == "FILLED" || cresp.Status == "NOT_FOUND"
 		d.measureAndEmit(cseq, PhaseLoad, oid, botID, "spammer", "CANCEL", csent, cacked, 0, 0, ExpectedFill{Status: "CANCELLED"}, cresp.Status, 0, 0, ccorrect && !ctimedOut, ctimedOut)
 	}

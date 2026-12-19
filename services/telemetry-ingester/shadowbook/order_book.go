@@ -224,6 +224,9 @@ func (b *OrderBook) cancel(orderID string) ExpectedFill {
 				for j, ord := range (*set)[i].Orders {
 					if ord.ID == orderID {
 						(*set)[i].Orders = append((*set)[i].Orders[:j], (*set)[i].Orders[j+1:]...)
+						if len((*set)[i].Orders) == 0 {
+							*set = append((*set)[:i], (*set)[i+1:]...)
+						}
 						return ExpectedFill{Status: StatusCancelled}
 					}
 				}

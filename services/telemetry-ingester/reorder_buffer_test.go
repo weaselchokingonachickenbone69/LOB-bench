@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"testing"
 	"time"
 
@@ -13,10 +14,11 @@ import (
 // sequence order regardless of arrival order.
 func TestReorderBufferSortsBySequence(t *testing.T) {
 	var got []int64
-	rb := NewReorderBuffer(time.Hour, func(evs []model.TelemetryEvent) {
+	rb := NewReorderBuffer(time.Hour, func(evs []model.TelemetryEvent) error {
 		for _, e := range evs {
 			got = append(got, e.SequenceNumber)
 		}
+		return nil
 	})
 	rb.Add(model.TelemetryEvent{SequenceNumber: 3}, kafka.Message{})
 	rb.Add(model.TelemetryEvent{SequenceNumber: 1}, kafka.Message{})
@@ -39,8 +41,9 @@ func TestReorderBufferSortsBySequence(t *testing.T) {
 func TestReorderBufferCommitsAfterFlush(t *testing.T) {
 	order := []string{}
 	var committed []int64
-	rb := NewReorderBuffer(time.Hour, func(evs []model.TelemetryEvent) {
+	rb := NewReorderBuffer(time.Hour, func(evs []model.TelemetryEvent) error {
 		order = append(order, "flush")
+		return nil
 	})
 	rb.SetCommitFn(func(msgs []kafka.Message) {
 		order = append(order, "commit")
@@ -64,10 +67,25 @@ func TestReorderBufferCommitsAfterFlush(t *testing.T) {
 // commits, so it cannot advance the offset past unhandled data.
 func TestReorderBufferEmptyFlushNoCommit(t *testing.T) {
 	calls := 0
-	rb := NewReorderBuffer(time.Hour, func([]model.TelemetryEvent) { calls++ })
+	rb := NewReorderBuffer(time.Hour, func([]model.TelemetryEvent) error { calls++; return nil })
 	rb.SetCommitFn(func([]kafka.Message) { calls++ })
 	rb.flush()
 	if calls != 0 {
 		t.Fatalf("empty flush triggered callbacks: %d", calls)
+	}
+}
+
+// TestReorderBufferErrorSkipsCommit asserts a persistence error stops commitFn
+// from running so Kafka offsets never advance past failed Timescale writes.
+func TestReorderBufferErrorSkipsCommit(t *testing.T) {
+	committed := false
+	rb := NewReorderBuffer(time.Hour, func([]model.TelemetryEvent) error {
+		return errors.New("timescale write failed")
+	})
+	rb.SetCommitFn(func([]kafka.Message) { committed = true })
+	rb.Add(model.TelemetryEvent{SequenceNumber: 1}, kafka.Message{Offset: 42})
+	rb.flush()
+	if committed {
+		t.Fatal("commitFn ran even though flushFn returned an error")
 	}
 }

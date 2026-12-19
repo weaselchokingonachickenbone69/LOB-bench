@@ -4,7 +4,6 @@ package storage
 import (
 	"context"
 	"log/slog"
-	"sync"
 	"sync/atomic"
 	"time"
 
@@ -27,88 +26,68 @@ type LatencySample struct {
 	SentAtNs     int64
 }
 
-// TimescaleWriter batches inserts using the COPY protocol.
+// TimescaleWriter synchronously batch-inserts telemetry rows using PostgreSQL
+// COPY so callers only commit Kafka offsets once rows are persisted.
 type TimescaleWriter struct {
 	pool      *pgxpool.Pool
-	batchCh   chan LatencySample
 	batchSize int
 	dropped   atomic.Int64
 	logger    *slog.Logger
-	done      chan struct{} // signals the loop to flush and exit
-	closed    chan struct{} // closed by the loop after the final flush completes
-	closeOnce sync.Once
-	insert    func([]LatencySample) // write path; defaults to bulkInsert, overridable in tests
+	insertFn  func(context.Context, []LatencySample) error // overridable in tests
 }
 
-// NewTimescaleWriter constructs and starts the writer.
+// NewTimescaleWriter constructs a synchronous COPY writer.
 func NewTimescaleWriter(pool *pgxpool.Pool, batchSize int, logger *slog.Logger) *TimescaleWriter {
 	w := &TimescaleWriter{
 		pool:      pool,
-		batchCh:   make(chan LatencySample, 50000),
 		batchSize: batchSize,
 		logger:    logger,
-		done:      make(chan struct{}),
-		closed:    make(chan struct{}),
 	}
-	w.insert = w.bulkInsert
-	go w.loop()
+	w.insertFn = w.copyFrom
 	return w
 }
 
-// WriteSample enqueues a sample; returns false if dropped (buffer full).
-func (w *TimescaleWriter) WriteSample(s LatencySample) bool {
-	select {
-	case w.batchCh <- s:
-		return true
-	default:
-		w.dropped.Add(1)
-		return false
+// WriteBatch synchronously persists samples to TimescaleDB via CopyFrom before
+// returning. If an error occurs, Dropped is incremented by the unwritten sample
+// count and the error is returned so callers do not advance Kafka offsets.
+func (w *TimescaleWriter) WriteBatch(ctx context.Context, samples []LatencySample) error {
+	if len(samples) == 0 {
+		return nil
 	}
-}
+	fn := w.insertFn
+	if fn == nil {
+		fn = w.copyFrom
+	}
 
-// Dropped returns the number of dropped samples.
-func (w *TimescaleWriter) Dropped() int64 { return w.dropped.Load() }
+	step := w.batchSize
+	if step <= 0 || step >= len(samples) {
+		if err := fn(ctx, samples); err != nil {
+			w.dropped.Add(int64(len(samples)))
+			return err
+		}
+		return nil
+	}
 
-func (w *TimescaleWriter) loop() {
-	batch := make([]LatencySample, 0, w.batchSize)
-	ticker := time.NewTicker(time.Second)
-	defer ticker.Stop()
-	for {
-		select {
-		case <-w.done:
-			// Drain everything still queued before the final flush so samples
-			// enqueued just before shutdown are not lost, then signal closed.
-			for {
-				select {
-				case s := <-w.batchCh:
-					batch = append(batch, s)
-				default:
-					w.insert(batch)
-					close(w.closed)
-					return
-				}
-			}
-		case s := <-w.batchCh:
-			batch = append(batch, s)
-			if len(batch) >= w.batchSize {
-				w.insert(batch)
-				batch = batch[:0]
-			}
-		case <-ticker.C:
-			if len(batch) > 0 {
-				w.insert(batch)
-				batch = batch[:0]
-			}
+	for start := 0; start < len(samples); start += step {
+		end := start + step
+		if end > len(samples) {
+			end = len(samples)
+		}
+		if err := fn(ctx, samples[start:end]); err != nil {
+			w.dropped.Add(int64(len(samples) - start))
+			return err
 		}
 	}
+	return nil
 }
 
-func (w *TimescaleWriter) bulkInsert(samples []LatencySample) {
+// Dropped returns the number of samples that failed persistence.
+func (w *TimescaleWriter) Dropped() int64 { return w.dropped.Load() }
+
+func (w *TimescaleWriter) copyFrom(ctx context.Context, samples []LatencySample) error {
 	if len(samples) == 0 || w.pool == nil {
-		return
+		return nil
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
 	rows := pgx.CopyFromSlice(len(samples), func(i int) ([]any, error) {
 		s := samples[i]
 		return []any{s.Time, s.ContestantID, s.TestID, s.BotID, s.BotPersona,
@@ -118,16 +97,10 @@ func (w *TimescaleWriter) bulkInsert(samples []LatencySample) {
 		[]string{"time", "contestant_id", "test_id", "bot_id", "bot_persona",
 			"latency_us", "order_type", "correct", "timed_out", "order_id", "sent_at_ns"}, rows)
 	if err != nil {
-		w.dropped.Add(int64(len(samples)))
-		w.logger.Warn("timescale copy failed", "error", err, "n", len(samples))
+		if w.logger != nil {
+			w.logger.Warn("timescale copy failed", "error", err, "n", len(samples))
+		}
+		return err
 	}
-}
-
-// Close signals the writer to flush and blocks until the final batch has been
-// written. It is safe to call more than once. Callers must close the writer
-// before closing the connection pool, otherwise the final flush would run
-// against a closed pool.
-func (w *TimescaleWriter) Close() {
-	w.closeOnce.Do(func() { close(w.done) })
-	<-w.closed
+	return nil
 }

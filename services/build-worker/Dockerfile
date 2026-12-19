@@ -7,8 +7,8 @@
 
 FROM golang:1.26-alpine AS builder
 
-LABEL org.opencontainers.image.source="https://github.com/trade-eval/trade-eval-platform"
-LABEL org.opencontainers.image.description="Consumes build jobs from Kafka, compiles contestant images, and pushes results to MinIO"
+LABEL org.opencontainers.image.source="https://github.com/lob-bench/lob-bench"
+LABEL org.opencontainers.image.description="Consumes build jobs from Kafka, compiles contestant images, and writes status/artifacts via TimescaleDB"
 
 WORKDIR /build
 

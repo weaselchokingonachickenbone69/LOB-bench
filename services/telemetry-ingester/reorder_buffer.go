@@ -32,13 +32,13 @@ type pendingEvent struct {
 type ReorderBuffer struct {
 	mu       sync.Mutex
 	pending  []pendingEvent
-	flushFn  func([]model.TelemetryEvent)
-	commitFn func([]kafka.Message) // invoked after flushFn returns; may be nil
+	flushFn  func([]model.TelemetryEvent) error
+	commitFn func([]kafka.Message) // invoked after flushFn succeeds; may be nil
 	hold     time.Duration
 }
 
 // NewReorderBuffer constructs a buffer that flushes sorted batches every hold.
-func NewReorderBuffer(hold time.Duration, flushFn func([]model.TelemetryEvent)) *ReorderBuffer {
+func NewReorderBuffer(hold time.Duration, flushFn func([]model.TelemetryEvent) error) *ReorderBuffer {
 	return &ReorderBuffer{flushFn: flushFn, hold: hold}
 }
 
@@ -108,11 +108,13 @@ func (rb *ReorderBuffer) flush() {
 		msgs = append(msgs, pe.msg)
 	}
 
-	// Persist first, commit second. A crash between the two redelivers the batch
-	// (at-least-once) rather than dropping it. Offsets are committed only for
-	// messages whose events have been handed to the pipeline.
-	if len(events) > 0 {
-		rb.flushFn(events)
+	// Persist synchronously first, commit second. A crash or failed write leaves
+	// offsets uncommitted so Kafka redelivers the batch (at-least-once) instead
+	// of dropping rows.
+	if len(events) > 0 && rb.flushFn != nil {
+		if err := rb.flushFn(events); err != nil {
+			return
+		}
 	}
 	if rb.commitFn != nil {
 		rb.commitFn(msgs)

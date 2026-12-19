@@ -1,7 +1,7 @@
 package main
 
-// StartTestEvent is consumed from orchestrator-events.
-type StartTestEvent struct {
+// DispatchTestEvent is consumed from test-commands to start load generation.
+type DispatchTestEvent struct {
 	Event           string   `json:"event"`
 	TestID          string   `json:"test_id"`
 	ContestantID    string   `json:"contestant_id"`
@@ -12,16 +12,17 @@ type StartTestEvent struct {
 	BotPersonas     []string `json:"bot_personas"`
 }
 
-// StopTestEvent halts a test.
+// StopTestEvent halts a running test.
 type StopTestEvent struct {
 	Event  string `json:"event"`
 	TestID string `json:"test_id"`
 	Reason string `json:"reason"`
 }
 
-// ContainerCrashedEvent stops all tests for a contestant.
+// ContainerCrashedEvent stops all running tests for a contestant.
 type ContainerCrashedEvent struct {
 	Event        string `json:"event"`
+	SubmissionID string `json:"submission_id"`
 	ContestantID string `json:"contestant_id"`
 	Reason       string `json:"reason"`
 }

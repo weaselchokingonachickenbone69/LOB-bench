@@ -1,6 +1,6 @@
 .PHONY: dev up down restart logs migrate seed run-all build test test-race test-integration bench lint lint-fix template smoke-test verify security-scan clean help
 
-SERVICES := submission-api build-worker orchestrator bot-fleet telemetry-ingester leaderboard-api
+SERVICES := control-plane build-worker bot-fleet telemetry-ingester
 
 # Infrastructure
 dev: ## Start lightweight infra-only stack (run services with `go run`)
@@ -15,7 +15,7 @@ down: ## Stop all containers
 restart: ## Restart all containers
 	docker compose restart
 
-logs: ## Tail logs for a service: make logs SVC=submission-api
+logs: ## Tail logs for a service: make logs SVC=control-plane
 	docker compose logs -f $(SVC)
 
 # Database

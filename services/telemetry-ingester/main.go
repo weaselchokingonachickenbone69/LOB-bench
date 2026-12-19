@@ -55,7 +55,9 @@ func run() error {
 	go pipeline.RunPublishers(ctx)
 
 	consumer := NewConsumer(cfg, buffer, logger)
+	consumerDone := make(chan struct{})
 	go func() {
+		defer close(consumerDone)
 		if err := consumer.Run(ctx); err != nil {
 			logger.Error("consumer stopped", "error", err)
 		}
@@ -91,16 +93,14 @@ func run() error {
 	defer cancel()
 	_ = apiSrv.Shutdown(shutdownCtx)
 
-	// Shutdown order matters for durability. The consumer's FetchMessage has
-	// already returned because ctx is canceled. Flush the reorder buffer (which
-	// enqueues the final batch to Timescale and commits the consumed offsets),
-	// then flush the Timescale writer, then close the reader and the pool. This
-	// guarantees no fetched event is dropped and no offset is committed for an
-	// event that was never written.
+	// Shutdown order matters for durability. The consumer's FetchMessage returns
+	// once ctx is canceled. Wait for the reader loop to exit, flush the reorder
+	// buffer (which synchronously COPYs the final batch to TimescaleDB before
+	// committing offsets), then close the Kafka reader and DB pools.
+	<-consumerDone
 	close(stopCh)
 	<-bufferDone
 	consumer.Close()
-	tw.Close() // blocks until the final batch is written
 	pool.Close()
 	rdb.Close()
 	return nil

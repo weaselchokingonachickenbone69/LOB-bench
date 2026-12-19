@@ -34,7 +34,7 @@ func loadConfig() Config {
 		KafkaBrokers:    getEnv("KAFKA_BROKERS", "localhost:9092"),
 		TelemetryTopic:  getEnv("BOT_TELEMETRY_TOPIC", "bot-telemetry"),
 		ConsumerGroupID: getEnv("CONSUMER_GROUP_ID", "telemetry-ingesters"),
-		TimescaleDSN:    getEnv("TIMESCALE_DSN", "postgres://postgres:postgres@localhost:5432/tradeeval?sslmode=disable"),
+		TimescaleDSN:    getEnvFirst([]string{"TIMESCALE_DSN", "DATABASE_DSN"}, "postgres://postgres:postgres@localhost:5432/lob_bench?sslmode=disable"),
 		RedisURL:        getEnv("REDIS_URL", "localhost:6379"),
 		BatchSize:       batch,
 		ReorderBufferMs: reorder,
@@ -48,6 +48,15 @@ func loadConfig() Config {
 func getEnv(key, fallback string) string {
 	if v := os.Getenv(key); v != "" {
 		return v
+	}
+	return fallback
+}
+
+func getEnvFirst(keys []string, fallback string) string {
+	for _, k := range keys {
+		if v := os.Getenv(k); v != "" {
+			return v
+		}
 	}
 	return fallback
 }

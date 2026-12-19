@@ -91,12 +91,13 @@ func TestConsumerCommitsOnlyAfterFlush(t *testing.T) {
 
 	var mu sync.Mutex
 	persisted := map[int64]bool{}
-	buffer := NewReorderBuffer(time.Hour, func(evs []model.TelemetryEvent) {
+	buffer := NewReorderBuffer(time.Hour, func(evs []model.TelemetryEvent) error {
 		mu.Lock()
 		for _, e := range evs {
 			persisted[e.SequenceNumber] = true
 		}
 		mu.Unlock()
+		return nil
 	})
 	c := newTestConsumer(src, buffer)
 
@@ -135,12 +136,13 @@ func TestConsumerCrashLeavesUnpersistedUncommitted(t *testing.T) {
 
 	var mu sync.Mutex
 	persisted := map[int64]bool{}
-	buffer := NewReorderBuffer(time.Hour, func(evs []model.TelemetryEvent) {
+	buffer := NewReorderBuffer(time.Hour, func(evs []model.TelemetryEvent) error {
 		mu.Lock()
 		for _, e := range evs {
 			persisted[e.SequenceNumber] = true
 		}
 		mu.Unlock()
+		return nil
 	})
 	c := newTestConsumer(src, buffer)
 
@@ -173,7 +175,7 @@ func TestConsumerUnparsedMessageCommitted(t *testing.T) {
 	src := newFakeSource([]kafka.Message{bad, good})
 
 	var persistedCount int
-	buffer := NewReorderBuffer(time.Hour, func(evs []model.TelemetryEvent) { persistedCount += len(evs) })
+	buffer := NewReorderBuffer(time.Hour, func(evs []model.TelemetryEvent) error { persistedCount += len(evs); return nil })
 	c := newTestConsumer(src, buffer)
 
 	ctx, cancel := context.WithCancel(context.Background())

@@ -4,20 +4,17 @@ import (
 	"log/slog"
 	"os"
 	"strconv"
+	"strings"
 )
 
 // Config holds build-worker runtime configuration.
 type Config struct {
 	KafkaBrokers       string
 	BuildJobsTopic     string
-	OrchEventsTopic    string
+	TestCommandsTopic  string
 	ConsumerGroupID    string
-	OrchestratorDBDSN  string
+	DatabaseDSN        string
 	RedisURL           string
-	MinIOEndpoint      string
-	MinIOAccessKey     string
-	MinIOSecretKey     string
-	MinIOBucket        string
 	DockerHost         string
 	WorkDir            string
 	MaxConcurrentBuild int
@@ -36,25 +33,18 @@ func loadConfig() Config {
 	if maxConc <= 0 {
 		maxConc = 3
 	}
-	memMB, _ := strconv.ParseInt(getEnv("SANDBOX_MEMORY_MB", "512"), 10, 64)
-	if memMB <= 0 {
-		memMB = 512
-	}
+	memMB := parseMemLimitMB(getEnv("SANDBOX_MEMORY_LIMIT", getEnv("SANDBOX_MEMORY_MB", "512")))
 	return Config{
 		KafkaBrokers:       getEnv("KAFKA_BROKERS", "localhost:9092"),
 		BuildJobsTopic:     getEnv("BUILD_JOBS_TOPIC", "build-jobs"),
-		OrchEventsTopic:    getEnv("ORCHESTRATOR_EVENTS_TOPIC", "orchestrator-events"),
+		TestCommandsTopic:  getEnv("TEST_COMMANDS_TOPIC", "test-commands"),
 		ConsumerGroupID:    getEnv("CONSUMER_GROUP_ID", "build-workers"),
-		OrchestratorDBDSN:  getEnv("ORCHESTRATOR_DB_DSN", "postgres://postgres:postgres@localhost:5433/orchestrator?sslmode=disable"),
+		DatabaseDSN:        getEnv("DATABASE_DSN", "postgres://postgres:postgres@localhost:5432/lob_bench?sslmode=disable"),
 		RedisURL:           getEnv("REDIS_URL", "localhost:6379"),
-		MinIOEndpoint:      getEnv("MINIO_ENDPOINT", "localhost:9000"),
-		MinIOAccessKey:     getEnv("MINIO_ACCESS_KEY", "minioadmin"),
-		MinIOSecretKey:     getEnv("MINIO_SECRET_KEY", "minioadmin"),
-		MinIOBucket:        getEnv("MINIO_BUCKET", "submissions"),
 		DockerHost:         getEnv("DOCKER_HOST", "unix:///var/run/docker.sock"),
 		WorkDir:            getEnv("WORK_DIR", "/tmp/builds"),
 		MaxConcurrentBuild: maxConc,
-		ContestantNetwork:  getEnv("CONTESTANT_NETWORK", "contestant-isolated"),
+		ContestantNetwork:  getEnv("CONTESTANT_NETWORK", "lob-bench-contestant-isolated"),
 		SandboxMemoryMB:    memMB,
 		SandboxCPUCores:    getEnv("SANDBOX_CPU_CORES", "2,3"),
 		SeccompProfile:     getEnv("SECCOMP_PROFILE", ""),
@@ -63,6 +53,23 @@ func loadConfig() Config {
 		LogLevel:           getEnv("LOG_LEVEL", "info"),
 		Environment:        getEnv("ENVIRONMENT", "development"),
 	}
+}
+
+func parseMemLimitMB(raw string) int64 {
+	s := strings.TrimSpace(strings.ToLower(raw))
+	mult := int64(1)
+	switch {
+	case strings.HasSuffix(s, "g"):
+		mult = 1024
+		s = strings.TrimSuffix(s, "g")
+	case strings.HasSuffix(s, "m"):
+		s = strings.TrimSuffix(s, "m")
+	}
+	v, err := strconv.ParseInt(s, 10, 64)
+	if err != nil || v <= 0 {
+		return 512
+	}
+	return v * mult
 }
 
 func getEnv(key, fallback string) string {

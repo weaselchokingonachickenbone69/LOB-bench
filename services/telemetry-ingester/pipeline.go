@@ -31,12 +31,14 @@ func NewPipeline(tw *storage.TimescaleWriter, rw *storage.RedisMetricsWriter, lo
 	}
 }
 
-// ProcessBatch validates and records a sequence-ordered batch.
-func (p *Pipeline) ProcessBatch(events []model.TelemetryEvent) {
+// ProcessBatch validates and records a sequence-ordered batch, then
+// synchronously persists raw samples to TimescaleDB before returning.
+func (p *Pipeline) ProcessBatch(events []model.TelemetryEvent) error {
 	byContestant := make(map[string][]model.TelemetryEvent)
 	for _, e := range events {
 		byContestant[e.ContestantID] = append(byContestant[e.ContestantID], e)
 	}
+	samples := make([]storage.LatencySample, 0, len(events))
 	for contestantID, evs := range byContestant {
 		agg := p.registry.Get(contestantID)
 		results := p.validator.ValidateBatch(evs)
@@ -46,7 +48,7 @@ func (p *Pipeline) ProcessBatch(events []model.TelemetryEvent) {
 			if results[i].Correct {
 				eventsCorrect.Inc()
 			}
-			p.timescale.WriteSample(storage.LatencySample{
+			samples = append(samples, storage.LatencySample{
 				Time:         time.Unix(0, e.SentAtNs),
 				ContestantID: e.ContestantID,
 				TestID:       e.TestID,
@@ -61,6 +63,18 @@ func (p *Pipeline) ProcessBatch(events []model.TelemetryEvent) {
 			})
 		}
 	}
+	if len(samples) == 0 || p.timescale == nil {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	if err := p.timescale.WriteBatch(ctx, samples); err != nil {
+		if p.logger != nil {
+			p.logger.Error("write telemetry batch failed", "error", err, "samples", len(samples))
+		}
+		return err
+	}
+	return nil
 }
 
 // RunPublishers advances windows and flushes Redis metrics every second.

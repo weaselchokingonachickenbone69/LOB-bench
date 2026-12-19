@@ -14,7 +14,7 @@ x-dev-env: &dev-env
   REDIS_URL: ${REDIS_URL:-redis:6379}
   # In-network DSN; deliberately not read from .env if it targets localhost.
   DATABASE_DSN: postgres://postgres:postgres@timescaledb:5432/lob_bench?sslmode=disable
-  SUBMISSION_API_PORT: ${SUBMISSION_API_PORT:-8080}
+  CONTROL_PLANE_PORT: ${CONTROL_PLANE_PORT:-8080}
   MAX_UPLOAD_SIZE_MB: ${MAX_UPLOAD_SIZE_MB:-5}
   MAX_CONCURRENT_BUILDS: ${MAX_CONCURRENT_BUILDS:-3}
   BUILD_TIMEOUT_SECONDS: ${BUILD_TIMEOUT_SECONDS:-120}
@@ -30,7 +30,6 @@ x-dev-env: &dev-env
   TELEMETRY_BATCH_SIZE: ${TELEMETRY_BATCH_SIZE:-500}
   FLUSH_INTERVAL_MS: ${FLUSH_INTERVAL_MS:-1000}
   REORDER_BUFFER_MS: ${REORDER_BUFFER_MS:-100}
-  LEADERBOARD_API_PORT: ${LEADERBOARD_API_PORT:-8084}
   LEADERBOARD_UPDATE_INTERVAL_MS: ${LEADERBOARD_UPDATE_INTERVAL_MS:-500}
   MAX_WEBSOCKET_CONNECTIONS: ${MAX_WEBSOCKET_CONNECTIONS:-10000}
   SANDBOX_MEMORY_LIMIT: ${SANDBOX_MEMORY_LIMIT:-512m}
@@ -159,10 +158,10 @@ services:
     networks:
       - lob-bench-net
 
-  # ── Submission API ─────────────────────────────────────────────────────────
-  submission-api:
-    build: ./services/submission-api
-    container_name: lob-bench-submission-api
+  # ── Control Plane (API + Orchestrator + Scorer + WebSocket Hub) ──────────
+  control-plane:
+    build: ./services/control-plane
+    container_name: lob-bench-control-plane
     ports:
       - "8080:8080"
     env_file:
@@ -216,30 +215,6 @@ services:
       - lob-bench-net
       - contestant-isolated
 
-  # ── Orchestrator ───────────────────────────────────────────────────────────
-  orchestrator:
-    build: ./services/orchestrator
-    container_name: lob-bench-orchestrator
-    ports:
-      - "8082:8082"
-    env_file:
-      - path: .env
-        required: false
-    environment:
-      <<: *dev-env
-      HEALTH_PORT: "8082"
-    depends_on:
-      db-migrate:
-        condition: service_completed_successfully
-      kafka:
-        condition: service_healthy
-      kafka-init:
-        condition: service_completed_successfully
-      redis:
-        condition: service_healthy
-    networks:
-      - lob-bench-net
-
   # ── Bot Fleet ──────────────────────────────────────────────────────────────
   bot-fleet:
     build: ./services/bot-fleet
@@ -287,24 +262,6 @@ services:
     networks:
       - lob-bench-net
 
-  # ── Leaderboard API ────────────────────────────────────────────────────────
-  leaderboard-api:
-    build: ./services/leaderboard-api
-    container_name: lob-bench-leaderboard-api
-    ports:
-      - "8084:8084"
-    env_file:
-      - path: .env
-        required: false
-    environment:
-      <<: *dev-env
-      PORT: "8084"
-    depends_on:
-      redis:
-        condition: service_healthy
-    networks:
-      - lob-bench-net
-
   # ── Frontend ───────────────────────────────────────────────────────────────
   frontend:
     build: ./frontend
@@ -312,8 +269,7 @@ services:
     ports:
       - "3000:80"
     depends_on:
-      - submission-api
-      - leaderboard-api
+      - control-plane
     networks:
       - lob-bench-net
 

@@ -15,7 +15,6 @@ import (
 
 	"github.com/docker/docker/client"
 	"github.com/jackc/pgx/v5/pgxpool"
-	"github.com/minio/minio-go/v7"
 	"github.com/redis/go-redis/v9"
 
 	"github.com/trade-eval/build-worker/security"
@@ -26,7 +25,6 @@ type Worker struct {
 	cfg      Config
 	logger   *slog.Logger
 	docker   *client.Client
-	minio    *minio.Client
 	pool     *pgxpool.Pool
 	redis    *redis.Client
 	producer *Producer
@@ -130,30 +128,21 @@ func (wk *Worker) ProcessBuild(ctx context.Context, job BuildJob) {
 }
 
 func (wk *Worker) downloadAndExtract(ctx context.Context, job BuildJob, srcDir string) error {
-	obj, err := wk.minio.GetObject(ctx, wk.cfg.MinIOBucket, job.S3Key, minio.GetObjectOptions{})
-	if err != nil {
-		return err
+	var filename string
+	var artifact []byte
+	const q = `SELECT filename, artifact_bytes FROM submissions WHERE id = $1`
+	if err := wk.pool.QueryRow(ctx, q, job.SubmissionID).Scan(&filename, &artifact); err != nil {
+		return fmt.Errorf("fetch submission artifact: %w", err)
 	}
-	defer obj.Close()
+
+	// A bare .cpp upload is written as src/main.cpp; a .zip is extracted.
+	if strings.HasSuffix(strings.ToLower(filename), ".cpp") {
+		return os.WriteFile(filepath.Join(srcDir, "main.cpp"), artifact, 0o644)
+	}
 
 	zipPath := filepath.Join(filepath.Dir(srcDir), "source.zip")
-	out, err := os.Create(zipPath)
-	if err != nil {
+	if err := os.WriteFile(zipPath, artifact, 0o644); err != nil {
 		return err
-	}
-	if _, err := io.Copy(out, obj); err != nil {
-		out.Close()
-		return err
-	}
-	out.Close()
-
-	// A bare .cpp upload is wrapped as src/main.cpp; a .zip is extracted.
-	if strings.HasSuffix(strings.ToLower(job.S3Key), ".cpp") {
-		data, err := os.ReadFile(zipPath)
-		if err != nil {
-			return err
-		}
-		return os.WriteFile(filepath.Join(srcDir, "main.cpp"), data, 0o644)
 	}
 	return unzip(zipPath, srcDir)
 }
@@ -279,7 +268,7 @@ func (wk *Worker) publishReady(ctx context.Context, job BuildJob, ip string, por
 		Status:        "ready",
 	}
 	if b, err := json.Marshal(evt); err == nil {
-		if err := wk.producer.Produce(ctx, wk.cfg.OrchEventsTopic, []byte(job.ContestantID), b); err != nil {
+		if err := wk.producer.Produce(ctx, wk.cfg.TestCommandsTopic, []byte(job.ContestantID), b); err != nil {
 			wk.logger.Warn("publish CONTAINER_READY failed", "error", err)
 		}
 	}

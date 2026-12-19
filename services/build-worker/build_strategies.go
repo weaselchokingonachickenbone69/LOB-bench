@@ -93,7 +93,7 @@ func buildContainer(ctx context.Context, cli *client.Client, submissionID, langu
 		return "", "", fmt.Errorf("tar build context: %w", err)
 	}
 
-	imageName = "trade-eval-contestant:" + submissionID
+	imageName = "lob-bench-contestant:" + submissionID
 	resp, err := cli.ImageBuild(ctx, tarball, types.ImageBuildOptions{
 		Tags:        []string{imageName},
 		Dockerfile:  "Dockerfile",

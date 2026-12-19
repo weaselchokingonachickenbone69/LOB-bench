@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"log/slog"
 	"sync"
 	"time"
@@ -25,23 +26,27 @@ type ContainerInfo struct {
 
 // ContainerManager owns the lifecycle of all contestant sandboxes.
 type ContainerManager struct {
-	cli    *client.Client
-	pool   *pgxpool.Pool
-	redis  *redis.Client
-	logger *slog.Logger
+	cli               *client.Client
+	pool              *pgxpool.Pool
+	redis             *redis.Client
+	producer          *Producer
+	testCommandsTopic string
+	logger            *slog.Logger
 
 	mu     sync.RWMutex
 	active map[string]ContainerInfo
 }
 
 // NewContainerManager constructs the manager.
-func NewContainerManager(cli *client.Client, pool *pgxpool.Pool, rdb *redis.Client, logger *slog.Logger) *ContainerManager {
+func NewContainerManager(cli *client.Client, pool *pgxpool.Pool, rdb *redis.Client, producer *Producer, testCommandsTopic string, logger *slog.Logger) *ContainerManager {
 	return &ContainerManager{
-		cli:    cli,
-		pool:   pool,
-		redis:  rdb,
-		logger: logger,
-		active: make(map[string]ContainerInfo),
+		cli:               cli,
+		pool:              pool,
+		redis:             rdb,
+		producer:          producer,
+		testCommandsTopic: testCommandsTopic,
+		logger:            logger,
+		active:            make(map[string]ContainerInfo),
 	}
 }
 
@@ -173,6 +178,19 @@ func (m *ContainerManager) checkAll(ctx context.Context) {
 			}
 			if m.pool != nil {
 				_, _ = m.pool.Exec(ctx, `UPDATE submissions SET status='failed', error_log='container died' WHERE id=$1`, id)
+			}
+			if m.producer != nil && m.testCommandsTopic != "" {
+				evt := ContainerCrashedEvent{
+					Event:        "CONTAINER_CRASHED",
+					SubmissionID: id,
+					ContestantID: info.ContestantID,
+					Reason:       "container died",
+				}
+				if b, err := json.Marshal(evt); err == nil {
+					if err := m.producer.Produce(ctx, m.testCommandsTopic, []byte(info.ContestantID), b); err != nil {
+						m.logger.Warn("publish CONTAINER_CRASHED failed", "submission_id", id, "error", err)
+					}
+				}
 			}
 			m.mu.Lock()
 			delete(m.active, id)

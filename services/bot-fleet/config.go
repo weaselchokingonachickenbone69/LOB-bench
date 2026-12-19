@@ -8,15 +8,15 @@ import (
 
 // Config holds bot-fleet runtime configuration.
 type Config struct {
-	KafkaBrokers     string
-	OrchEventsTopic  string
-	TelemetryTopic   string
-	ConsumerGroupID  string
-	MaxBotsPerPod    int
-	RequestTimeoutMs int
-	MetricsPort      string
-	LogLevel         string
-	Environment      string
+	KafkaBrokers      string
+	TestCommandsTopic string
+	TelemetryTopic    string
+	ConsumerGroupID   string
+	MaxBotsPerPod     int
+	RequestTimeoutMs  int
+	MetricsPort       string
+	LogLevel          string
+	Environment       string
 }
 
 func loadConfig() Config {
@@ -29,21 +29,30 @@ func loadConfig() Config {
 		timeout = 5000
 	}
 	return Config{
-		KafkaBrokers:     getEnv("KAFKA_BROKERS", "localhost:9092"),
-		OrchEventsTopic:  getEnv("ORCHESTRATOR_EVENTS_TOPIC", "orchestrator-events"),
-		TelemetryTopic:   getEnv("BOT_TELEMETRY_TOPIC", "bot-telemetry"),
-		ConsumerGroupID:  getEnv("CONSUMER_GROUP_ID", "bot-fleet-workers"),
-		MaxBotsPerPod:    maxBots,
-		RequestTimeoutMs: timeout,
-		MetricsPort:      getEnv("METRICS_PORT", "8082"),
-		LogLevel:         getEnv("LOG_LEVEL", "info"),
-		Environment:      getEnv("ENVIRONMENT", "development"),
+		KafkaBrokers:      getEnv("KAFKA_BROKERS", "localhost:9092"),
+		TestCommandsTopic: getEnvFirst([]string{"TEST_COMMANDS_TOPIC", "ORCHESTRATOR_EVENTS_TOPIC"}, "test-commands"),
+		TelemetryTopic:    getEnv("BOT_TELEMETRY_TOPIC", "bot-telemetry"),
+		ConsumerGroupID:   getEnv("CONSUMER_GROUP_ID", "bot-fleet-workers"),
+		MaxBotsPerPod:     maxBots,
+		RequestTimeoutMs:  timeout,
+		MetricsPort:       getEnv("METRICS_PORT", "8082"),
+		LogLevel:          getEnv("LOG_LEVEL", "info"),
+		Environment:       getEnv("ENVIRONMENT", "development"),
 	}
 }
 
 func getEnv(key, fallback string) string {
 	if v := os.Getenv(key); v != "" {
 		return v
+	}
+	return fallback
+}
+
+func getEnvFirst(keys []string, fallback string) string {
+	for _, k := range keys {
+		if v := os.Getenv(k); v != "" {
+			return v
+		}
 	}
 	return fallback
 }

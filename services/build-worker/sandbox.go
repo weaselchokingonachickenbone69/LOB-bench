@@ -67,7 +67,7 @@ func launchSandbox(ctx context.Context, cli *client.Client, cfg Config, imageNam
 		ExposedPorts: exposed,
 		User:         contestantUser,
 		Labels: map[string]string{
-			"trade-eval":    "contestant",
+			"lob-bench":     "contestant",
 			"submission-id": submissionID,
 		},
 	}

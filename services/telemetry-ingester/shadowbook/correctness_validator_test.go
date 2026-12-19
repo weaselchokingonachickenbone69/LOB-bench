@@ -172,3 +172,36 @@ func TestCancelSemantics(t *testing.T) {
 		t.Fatalf("cancel of filled order: got %s want ALREADY_FILLED", f.Status)
 	}
 }
+
+func TestValidateBatch_UnsortedInputAligned(t *testing.T) {
+	v := NewCorrectnessValidator()
+	// Deliberately provide events out of SequenceNumber order:
+	//   index 0 (seq 3): MARKET_BUY expecting REJECTED (wrong: actual claims FILLED)
+	//   index 1 (seq 2): LIMIT_BUY cross @100 -> FILLED 5 @ 100 (correct)
+	//   index 2 (seq 1): LIMIT_SELL rests @100 -> PENDING (correct)
+	// If ValidateBatch returned results in sorted order instead of aligned to
+	// caller indices, index 0 would wrongly look correct and index 2 wrong.
+	evs := []model.TelemetryEvent{
+		corrEvent(3, "m1", "MARKET_BUY", 0, 5, model.Fill{Status: "FILLED", Price: 100, Quantity: 5}),
+		corrEvent(2, "b1", "LIMIT_BUY", 100, 5, model.Fill{Status: "FILLED", Price: 100, Quantity: 5}),
+		corrEvent(1, "s1", "LIMIT_SELL", 100, 5, model.Fill{Status: "PENDING"}),
+	}
+
+	res := v.ValidateBatch(evs)
+	if len(res) != 3 {
+		t.Fatalf("want 3 verdicts, got %d", len(res))
+	}
+	// Caller slice must stay untouched and verdicts must match original positions.
+	if evs[0].SequenceNumber != 3 || evs[2].SequenceNumber != 1 {
+		t.Fatal("ValidateBatch mutated caller event ordering")
+	}
+	if res[0].Correct {
+		t.Fatalf("index 0 (seq 3 empty market buy claiming fill) should be incorrect, got %+v", res[0])
+	}
+	if !res[1].Correct {
+		t.Fatalf("index 1 (seq 2 crossing buy) should be correct, got %+v", res[1])
+	}
+	if !res[2].Correct {
+		t.Fatalf("index 2 (seq 1 resting sell) should be correct, got %+v", res[2])
+	}
+}

@@ -83,21 +83,28 @@ type latencyPoint struct {
 	Count  int64     `json:"order_count"`
 }
 
+const latencyHistorySQL = `
+	WITH deduped AS (
+		SELECT DISTINCT ON (sent_at_ns, bot_id, order_id)
+		       time, latency_us
+		FROM latency_samples
+		WHERE contestant_id = $1 AND time >= $2 AND time <= $3
+		ORDER BY sent_at_ns, bot_id, order_id, time DESC
+	)
+	SELECT time_bucket('1 second', time) AS bucket,
+	       percentile_cont(0.50) WITHIN GROUP (ORDER BY latency_us) AS p50,
+	       percentile_cont(0.90) WITHIN GROUP (ORDER BY latency_us) AS p90,
+	       percentile_cont(0.99) WITHIN GROUP (ORDER BY latency_us) AS p99,
+	       COUNT(*) AS order_count
+	FROM deduped
+	GROUP BY bucket ORDER BY bucket ASC`
+
 func (s *Server) latencyHistory(w http.ResponseWriter, r *http.Request, contestantID string) {
 	q := r.URL.Query()
 	start := parseUnixMs(q.Get("start"), time.Now().Add(-time.Hour))
 	end := parseUnixMs(q.Get("end"), time.Now())
 
-	const sql = `
-		SELECT time_bucket('1 second', time) AS bucket,
-		       percentile_cont(0.50) WITHIN GROUP (ORDER BY latency_us) AS p50,
-		       percentile_cont(0.90) WITHIN GROUP (ORDER BY latency_us) AS p90,
-		       percentile_cont(0.99) WITHIN GROUP (ORDER BY latency_us) AS p99,
-		       COUNT(*) AS order_count
-		FROM latency_samples
-		WHERE contestant_id = $1 AND time >= $2 AND time <= $3
-		GROUP BY bucket ORDER BY bucket ASC`
-	rows, err := s.pool.Query(r.Context(), sql, contestantID, start, end)
+	rows, err := s.pool.Query(r.Context(), latencyHistorySQL, contestantID, start, end)
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 		return

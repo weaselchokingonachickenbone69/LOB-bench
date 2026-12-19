@@ -15,9 +15,15 @@ func (s *Server) latencyDistribution(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	const sql = `
+		WITH deduped AS (
+			SELECT DISTINCT ON (sent_at_ns, bot_id, order_id)
+			       latency_us
+			FROM latency_samples
+			WHERE contestant_id = $1 AND time > NOW() - INTERVAL '1 hour'
+			ORDER BY sent_at_ns, bot_id, order_id, time DESC
+		)
 		SELECT width_bucket(latency_us, 0, 10000, 10) AS bucket, COUNT(*) AS n
-		FROM latency_samples
-		WHERE contestant_id = $1 AND time > NOW() - INTERVAL '1 hour'
+		FROM deduped
 		GROUP BY bucket ORDER BY bucket`
 	rows, err := s.pool.Query(r.Context(), sql, contestantID)
 	if err != nil {
@@ -54,8 +60,15 @@ func (s *Server) headToHead(w http.ResponseWriter, r *http.Request) {
 	}
 	load := func(id string) side {
 		const sql = `
-			SELECT COALESCE(percentile_cont(0.99) WITHIN GROUP (ORDER BY latency_us),0), COUNT(*)
-			FROM latency_samples WHERE contestant_id = $1 AND time > NOW() - INTERVAL '1 hour'`
+			WITH deduped AS (
+				SELECT DISTINCT ON (sent_at_ns, bot_id, order_id)
+				       latency_us
+				FROM latency_samples
+				WHERE contestant_id = $1 AND time > NOW() - INTERVAL '1 hour'
+				ORDER BY sent_at_ns, bot_id, order_id, time DESC
+			)
+			SELECT COALESCE(percentile_cont(0.99) WITHIN GROUP (ORDER BY latency_us), 0), COUNT(*)
+			FROM deduped`
 		var sd side
 		sd.ContestantID = id
 		_ = s.pool.QueryRow(r.Context(), sql, id).Scan(&sd.P99, &sd.Orders)

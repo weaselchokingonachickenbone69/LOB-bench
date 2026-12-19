@@ -41,17 +41,24 @@ func NewCorrectnessValidator() *CorrectnessValidator {
 	}
 }
 
-// ValidateBatch processes events (sorted by sequence number) and returns a
-// verdict per input event.
+// ValidateBatch processes events in send-time sequence order and returns one
+// verdict per input event, aligned with the caller's original slice indices.
 func (v *CorrectnessValidator) ValidateBatch(events []model.TelemetryEvent) []model.ValidationResult {
-	sorted := make([]model.TelemetryEvent, len(events))
-	copy(sorted, events)
-	sort.SliceStable(sorted, func(i, j int) bool {
-		return sorted[i].SequenceNumber < sorted[j].SequenceNumber
+	type indexedEvent struct {
+		idx   int
+		event model.TelemetryEvent
+	}
+	ordered := make([]indexedEvent, len(events))
+	for i, e := range events {
+		ordered[i] = indexedEvent{idx: i, event: e}
+	}
+	sort.SliceStable(ordered, func(i, j int) bool {
+		return ordered[i].event.SequenceNumber < ordered[j].event.SequenceNumber
 	})
 
-	results := make([]model.ValidationResult, len(sorted))
-	for i, e := range sorted {
+	results := make([]model.ValidationResult, len(events))
+	for _, item := range ordered {
+		e := item.event
 		// Create the book on first sight of a contestant, and reset it when a
 		// new test starts. Resetting keeps the shadow book in sync with the
 		// contestant book, which the bot-fleet clears via POST /reset per test.
@@ -71,7 +78,7 @@ func (v *CorrectnessValidator) ValidateBatch(events []model.TelemetryEvent) []mo
 			Quantity:     e.Quantity,
 			SubmittedAt:  e.SequenceNumber,
 		})
-		results[i] = validate(book, e, expected)
+		results[item.idx] = validate(book, e, expected)
 	}
 	return results
 }

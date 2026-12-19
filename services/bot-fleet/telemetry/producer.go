@@ -7,20 +7,24 @@ import (
 	"time"
 
 	"github.com/segmentio/kafka-go"
+
+	"github.com/trade-eval/bot-fleet/metrics"
 )
 
 // Producer is a non-blocking, batching Kafka producer. Bots never block on it;
 // when the buffer is full, events are dropped (and counted).
 type Producer struct {
-	writer  *kafka.Writer
-	batchCh chan Event
-	dropped atomic.Int64
-	sent    atomic.Int64
-	done    chan struct{}
+	writer   *kafka.Writer
+	metrics  *metrics.Metrics
+	batchCh  chan Event
+	dropped  atomic.Int64
+	sent     atomic.Int64
+	done     chan struct{}
+	loopDone chan struct{}
 }
 
 // NewProducer constructs the producer and starts its writer goroutine.
-func NewProducer(brokers, topic string) *Producer {
+func NewProducer(brokers, topic string, m *metrics.Metrics) *Producer {
 	p := &Producer{
 		writer: &kafka.Writer{
 			Addr:         kafka.TCP(strings.Split(brokers, ",")...),
@@ -34,8 +38,10 @@ func NewProducer(brokers, topic string) *Producer {
 			WriteTimeout: 5 * time.Second,
 			ReadTimeout:  5 * time.Second,
 		},
-		batchCh: make(chan Event, 10000),
-		done:    make(chan struct{}),
+		metrics:  m,
+		batchCh:  make(chan Event, 10000),
+		done:     make(chan struct{}),
+		loopDone: make(chan struct{}),
 	}
 	go p.loop()
 	return p
@@ -48,18 +54,33 @@ func (p *Producer) Emit(e Event) bool {
 		return true
 	default:
 		p.dropped.Add(1)
+		if p.metrics != nil {
+			p.metrics.EventsDropped.Inc()
+		}
 		return false
 	}
 }
 
 func (p *Producer) loop() {
+	defer close(p.loopDone)
 	batch := make([]kafka.Message, 0, 1000)
 	flush := func() {
 		if len(batch) == 0 {
 			return
 		}
-		_ = p.writer.WriteMessages(context.Background(), batch...)
-		p.sent.Add(int64(len(batch)))
+		err := p.writer.WriteMessages(context.Background(), batch...)
+		n := int64(len(batch))
+		if err != nil {
+			p.dropped.Add(n)
+			if p.metrics != nil {
+				p.metrics.EventsDropped.Add(float64(n))
+			}
+		} else {
+			p.sent.Add(n)
+			if p.metrics != nil {
+				p.metrics.EventsSent.Add(float64(n))
+			}
+		}
 		batch = batch[:0]
 	}
 	ticker := time.NewTicker(100 * time.Millisecond)
@@ -67,8 +88,21 @@ func (p *Producer) loop() {
 	for {
 		select {
 		case <-p.done:
-			flush()
-			return
+			// Drain buffered events before closing.
+			for {
+				select {
+				case e := <-p.batchCh:
+					if b, err := e.ToJSON(); err == nil {
+						batch = append(batch, kafka.Message{Key: []byte(e.ContestantID), Value: b})
+					}
+					if len(batch) >= 1000 {
+						flush()
+					}
+				default:
+					flush()
+					return
+				}
+			}
 		case e := <-p.batchCh:
 			if b, err := e.ToJSON(); err == nil {
 				batch = append(batch, kafka.Message{Key: []byte(e.ContestantID), Value: b})
@@ -91,5 +125,6 @@ func (p *Producer) SentCount() int64 { return p.sent.Load() }
 // Close flushes and closes the producer.
 func (p *Producer) Close() error {
 	close(p.done)
+	<-p.loopDone
 	return p.writer.Close()
 }

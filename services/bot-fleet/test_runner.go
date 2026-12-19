@@ -10,6 +10,7 @@ import (
 
 	"github.com/trade-eval/bot-fleet/bots"
 	"github.com/trade-eval/bot-fleet/client"
+	"github.com/trade-eval/bot-fleet/metrics"
 	"github.com/trade-eval/bot-fleet/telemetry"
 )
 
@@ -29,17 +30,24 @@ type TestRunner struct {
 	botCount     int
 	personas     []string
 	duration     time.Duration
-	cancel       context.CancelFunc
 	wg           sync.WaitGroup
 	producer     *telemetry.Producer
+	metrics      *metrics.Metrics
 	logger       *slog.Logger
 	seq          atomic.Int64
 	transport    *client.OrderBookClient
 	breaker      *client.CircuitBreaker
+	onDone       func(testID string, r *TestRunner)
+
+	stopMu   sync.Mutex
+	cancel   context.CancelFunc
+	stopped  bool
+	timer    *time.Timer
+	stopOnce sync.Once
 }
 
 // NewTestRunner constructs a runner.
-func NewTestRunner(ev StartTestEvent, producer *telemetry.Producer, timeout time.Duration, logger *slog.Logger) *TestRunner {
+func NewTestRunner(ev DispatchTestEvent, producer *telemetry.Producer, m *metrics.Metrics, timeout time.Duration, logger *slog.Logger) *TestRunner {
 	personas := ev.BotPersonas
 	if len(personas) == 0 {
 		personas = []string{"market_maker", "aggressive_taker", "spammer", "whale"}
@@ -53,6 +61,7 @@ func NewTestRunner(ev StartTestEvent, producer *telemetry.Producer, timeout time
 		personas:     personas,
 		duration:     time.Duration(ev.DurationSeconds) * time.Second,
 		producer:     producer,
+		metrics:      m,
 		logger:       logger,
 		transport:    client.New(url, bots.SharedTransport(), timeout),
 		breaker:      client.NewCircuitBreaker(),
@@ -74,8 +83,18 @@ func (r *TestRunner) resetOrderBook(ctx context.Context) {
 
 // Start spawns bots and schedules the stop timer.
 func (r *TestRunner) Start(parent context.Context) {
+	r.stopMu.Lock()
+	if r.stopped || parent.Err() != nil {
+		r.stopMu.Unlock()
+		return
+	}
 	ctx, cancel := context.WithCancel(parent)
 	r.cancel = cancel
+	r.stopMu.Unlock()
+
+	if r.metrics != nil {
+		r.metrics.BreakerState.WithLabelValues(r.contestantID).Set(float64(r.breaker.State()))
+	}
 
 	// Reset the contestant's orderbook so both the C++ server and the shadow
 	// book start from the same clean state.
@@ -86,6 +105,7 @@ func (r *TestRunner) Start(parent context.Context) {
 		Client:       r.transport,
 		Breaker:      r.breaker,
 		Producer:     r.producer,
+		Metrics:      r.metrics,
 		ContestantID: r.contestantID,
 		TestID:       r.testID,
 		Seq:          &r.seq,
@@ -99,27 +119,43 @@ func (r *TestRunner) Start(parent context.Context) {
 	corrCtx, corrCancel := context.WithTimeout(ctx, 30*time.Second)
 	bots.RunCorrectnessPhase(corrCtx, fmt.Sprintf("corr_%s", r.testID), d)
 	corrCancel()
-	if ctx.Err() != nil {
+
+	r.stopMu.Lock()
+	if r.stopped || ctx.Err() != nil {
+		alreadyStopped := r.stopped
+		r.stopMu.Unlock()
+		if !alreadyStopped {
+			r.Stop("context_canceled")
+		}
 		return
 	}
-
 	for i, persona := range assignment {
 		r.wg.Add(1)
 		botID := fmt.Sprintf("bot_%s_%d", r.testID, i)
+		if r.metrics != nil {
+			r.metrics.ActiveBots.WithLabelValues(r.testID, r.contestantID).Inc()
+		}
 		go func(id, p string) {
 			defer r.wg.Done()
+			if r.metrics != nil {
+				defer r.metrics.ActiveBots.WithLabelValues(r.testID, r.contestantID).Dec()
+			}
 			bots.RunBot(ctx, id, p, d)
 		}(botID, persona)
 	}
 
 	if r.duration > 0 {
-		time.AfterFunc(r.duration, func() { r.Stop("duration_elapsed") })
+		r.timer = time.AfterFunc(r.duration, func() { r.Stop("duration_elapsed") })
 	}
+	r.stopMu.Unlock()
 	r.logger.Info("test runner started", "test_id", r.testID, "bots", len(assignment))
 }
 
 // assignPersonas distributes personas across botCount by configured ratios.
 func (r *TestRunner) assignPersonas() []string {
+	if r.botCount <= 0 {
+		return nil
+	}
 	out := make([]string, 0, r.botCount)
 	for _, p := range r.personas {
 		ratio, ok := personaRatios[p]
@@ -138,18 +174,30 @@ func (r *TestRunner) assignPersonas() []string {
 	return out[:r.botCount]
 }
 
-// Stop cancels all bots and waits (bounded) for drain.
+// Stop cancels all bots and waits (bounded) for drain. Safe to call multiple times.
 func (r *TestRunner) Stop(reason string) {
-	if r.cancel == nil {
-		return
-	}
-	r.cancel()
-	done := make(chan struct{})
-	go func() { r.wg.Wait(); close(done) }()
-	select {
-	case <-done:
-	case <-time.After(30 * time.Second):
-		r.logger.Warn("bot drain timed out", "test_id", r.testID)
-	}
-	r.logger.Info("test runner stopped", "test_id", r.testID, "reason", reason)
+	r.stopOnce.Do(func() {
+		r.stopMu.Lock()
+		r.stopped = true
+		if r.timer != nil {
+			r.timer.Stop()
+		}
+		cancel := r.cancel
+		r.stopMu.Unlock()
+
+		if cancel != nil {
+			cancel()
+		}
+		done := make(chan struct{})
+		go func() { r.wg.Wait(); close(done) }()
+		select {
+		case <-done:
+		case <-time.After(30 * time.Second):
+			r.logger.Warn("bot drain timed out", "test_id", r.testID)
+		}
+		if r.onDone != nil {
+			r.onDone(r.testID, r)
+		}
+		r.logger.Info("test runner stopped", "test_id", r.testID, "reason", reason)
+	})
 }

@@ -27,7 +27,7 @@ func (m *ContainerManager) RunCleanup(ctx context.Context) {
 
 func (m *ContainerManager) cleanupOrphans(ctx context.Context) {
 	f := filters.NewArgs()
-	f.Add("label", "trade-eval=contestant")
+	f.Add("label", "lob-bench=contestant")
 	list, err := m.cli.ContainerList(ctx, container.ListOptions{All: true, Filters: f})
 	if err != nil {
 		m.logger.Error("cleanup list", "error", err)
@@ -78,7 +78,7 @@ func (m *ContainerManager) cleanupOrphans(ctx context.Context) {
 
 func (m *ContainerManager) pruneImages(ctx context.Context) {
 	f := filters.NewArgs()
-	f.Add("reference", "trade-eval-contestant:*")
+	f.Add("reference", "lob-bench-contestant:*")
 	images, err := m.cli.ImageList(ctx, types.ImageListOptions{Filters: f})
 	if err != nil {
 		return

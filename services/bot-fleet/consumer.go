@@ -11,15 +11,17 @@ import (
 
 	"github.com/segmentio/kafka-go"
 
+	"github.com/trade-eval/bot-fleet/metrics"
 	"github.com/trade-eval/bot-fleet/telemetry"
 )
 
-// Consumer reads test commands and manages a registry of runners.
+// Consumer reads test commands from test-commands and manages a registry of runners.
 type Consumer struct {
 	reader   *kafka.Reader
 	cfg      Config
 	logger   *slog.Logger
 	producer *telemetry.Producer
+	metrics  *metrics.Metrics
 	timeout  time.Duration
 
 	mu      sync.Mutex
@@ -27,11 +29,11 @@ type Consumer struct {
 }
 
 // NewConsumer constructs the command consumer.
-func NewConsumer(cfg Config, producer *telemetry.Producer, logger *slog.Logger) *Consumer {
+func NewConsumer(cfg Config, producer *telemetry.Producer, m *metrics.Metrics, logger *slog.Logger) *Consumer {
 	r := kafka.NewReader(kafka.ReaderConfig{
 		Brokers:     strings.Split(cfg.KafkaBrokers, ","),
 		GroupID:     cfg.ConsumerGroupID,
-		Topic:       cfg.OrchEventsTopic,
+		Topic:       cfg.TestCommandsTopic,
 		MinBytes:    1,
 		MaxBytes:    10 << 20,
 		StartOffset: kafka.LastOffset,
@@ -41,6 +43,7 @@ func NewConsumer(cfg Config, producer *telemetry.Producer, logger *slog.Logger) 
 		cfg:      cfg,
 		logger:   logger,
 		producer: producer,
+		metrics:  m,
 		timeout:  time.Duration(cfg.RequestTimeoutMs) * time.Millisecond,
 		runners:  make(map[string]*TestRunner),
 	}
@@ -69,8 +72,8 @@ func (c *Consumer) dispatch(ctx context.Context, raw []byte) {
 		return
 	}
 	switch env.Event {
-	case "START_TEST":
-		var ev StartTestEvent
+	case "DISPATCH_TEST":
+		var ev DispatchTestEvent
 		if json.Unmarshal(raw, &ev) != nil {
 			return
 		}
@@ -90,22 +93,38 @@ func (c *Consumer) dispatch(ctx context.Context, raw []byte) {
 	}
 }
 
-func (c *Consumer) startTest(ctx context.Context, ev StartTestEvent) {
+func (c *Consumer) startTest(ctx context.Context, ev DispatchTestEvent) {
+	if ev.TestID == "" {
+		return
+	}
 	c.mu.Lock()
 	if _, exists := c.runners[ev.TestID]; exists {
 		c.mu.Unlock()
-		return // duplicate START_TEST
+		return // duplicate DISPATCH_TEST
 	}
-	runner := NewTestRunner(ev, c.producer, c.timeout, c.logger)
+	runner := NewTestRunner(ev, c.producer, c.metrics, c.timeout, c.logger)
+	runner.onDone = c.onRunnerDone
 	c.runners[ev.TestID] = runner
+	c.setActiveTestsMetricLocked()
 	c.mu.Unlock()
-	runner.Start(ctx)
+
+	go runner.Start(ctx)
+}
+
+func (c *Consumer) onRunnerDone(testID string, r *TestRunner) {
+	c.mu.Lock()
+	if cur, ok := c.runners[testID]; ok && cur == r {
+		delete(c.runners, testID)
+		c.setActiveTestsMetricLocked()
+	}
+	c.mu.Unlock()
 }
 
 func (c *Consumer) stopTest(testID, reason string) {
 	c.mu.Lock()
 	runner, ok := c.runners[testID]
 	delete(c.runners, testID)
+	c.setActiveTestsMetricLocked()
 	c.mu.Unlock()
 	if ok {
 		runner.Stop(reason)
@@ -121,9 +140,16 @@ func (c *Consumer) stopByContestant(contestantID, reason string) {
 			delete(c.runners, id)
 		}
 	}
+	c.setActiveTestsMetricLocked()
 	c.mu.Unlock()
 	for _, r := range toStop {
 		r.Stop(reason)
+	}
+}
+
+func (c *Consumer) setActiveTestsMetricLocked() {
+	if c.metrics != nil {
+		c.metrics.ActiveTests.Set(float64(len(c.runners)))
 	}
 }
 
@@ -142,9 +168,13 @@ func (c *Consumer) Close() error {
 		runners = append(runners, r)
 	}
 	c.runners = map[string]*TestRunner{}
+	c.setActiveTestsMetricLocked()
 	c.mu.Unlock()
 	for _, r := range runners {
 		r.Stop("shutdown")
 	}
-	return c.reader.Close()
+	if c.reader != nil {
+		return c.reader.Close()
+	}
+	return nil
 }

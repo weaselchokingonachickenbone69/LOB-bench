@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/trade-eval/bot-fleet/client"
+	"github.com/trade-eval/bot-fleet/metrics"
 	"github.com/trade-eval/bot-fleet/telemetry"
 )
 
@@ -27,6 +28,7 @@ type Deps struct {
 	Client       *client.OrderBookClient
 	Breaker      *client.CircuitBreaker
 	Producer     *telemetry.Producer
+	Metrics      *metrics.Metrics
 	ContestantID string
 	TestID       string
 	Seq          *atomic.Int64
@@ -77,11 +79,51 @@ func randFloat(min, max float64) float64 {
 // buffer would then sort by completion, not by request order.
 func (d Deps) nextSeq() int64 { return d.Seq.Add(1) }
 
-// measureAndEmit builds a telemetry event and pushes it to Kafka.
-// orderID must be the exact ID submitted to the contestant server so the shadow
-// book can correlate limit orders with their subsequent cancels. seq is the
-// send-time sequence number captured by the caller before the request write.
+func (d Deps) allowBreaker() bool {
+	if d.Breaker == nil {
+		return true
+	}
+	allowed := d.Breaker.Allow()
+	d.updateBreakerMetric()
+	return allowed
+}
+
+func (d Deps) recordBreaker(success bool) {
+	if d.Breaker == nil {
+		return
+	}
+	d.Breaker.Record(success)
+	d.updateBreakerMetric()
+}
+
+func (d Deps) updateBreakerMetric() {
+	if d.Metrics != nil && d.Breaker != nil {
+		d.Metrics.BreakerState.WithLabelValues(d.ContestantID).Set(float64(d.Breaker.State()))
+	}
+}
+
+// measureAndEmit builds a telemetry event, updates Prometheus metrics, and
+// pushes it to Kafka. orderID must be the exact ID submitted to the contestant
+// server so the shadow book can correlate limit orders with their subsequent
+// cancels. seq is the send-time sequence number captured by the caller before
+// the request write.
 func (d Deps) measureAndEmit(seq int64, phase, orderID, botID, persona, orderType string, sentNs, ackedNs int64, price, qty float64, expected ExpectedFill, actualStatus string, actualPrice, actualQty float64, correct, timedOut bool) {
+	latencyUs := (ackedNs - sentNs) / 1000
+	if latencyUs < 0 {
+		latencyUs = 0
+	}
+	if d.Metrics != nil {
+		d.Metrics.OrdersSent.WithLabelValues(persona, orderType, d.ContestantID).Inc()
+		d.Metrics.OrderLatency.WithLabelValues(persona, d.ContestantID).Observe(float64(latencyUs))
+		if correct {
+			d.Metrics.OrdersCorrect.WithLabelValues(persona, d.ContestantID).Inc()
+		}
+		if timedOut {
+			d.Metrics.OrdersTimedOut.WithLabelValues(persona, d.ContestantID).Inc()
+		}
+		d.updateBreakerMetric()
+	}
+
 	ev := telemetry.Event{
 		ContestantID:   d.ContestantID,
 		TestID:         d.TestID,
@@ -91,7 +133,7 @@ func (d Deps) measureAndEmit(seq int64, phase, orderID, botID, persona, orderTyp
 		OrderID:        orderID,
 		SentAtNs:       sentNs,
 		AckedAtNs:      ackedNs,
-		LatencyUs:      (ackedNs - sentNs) / 1000,
+		LatencyUs:      latencyUs,
 		OrderType:      orderType,
 		Price:          price,
 		Quantity:       qty,
@@ -101,5 +143,7 @@ func (d Deps) measureAndEmit(seq int64, phase, orderID, botID, persona, orderTyp
 		TimedOut:       timedOut,
 		SequenceNumber: seq,
 	}
-	d.Producer.Emit(ev)
+	if d.Producer != nil {
+		d.Producer.Emit(ev)
+	}
 }

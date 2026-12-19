@@ -15,7 +15,7 @@ func runAggressiveTaker(ctx context.Context, botID string, d Deps) {
 			return
 		case <-time.After(jitter(50*time.Millisecond, 0.2)):
 		}
-		if !d.Breaker.Allow() {
+		if !d.allowBreaker() {
 			continue
 		}
 
@@ -32,7 +32,7 @@ func runAggressiveTaker(ctx context.Context, botID string, d Deps) {
 		resp, _, err := d.Client.SubmitOrder(ctx, client.OrderRequest{OrderID: oid, Type: typ, Quantity: qty})
 		acked := time.Now().UnixNano()
 		timedOut := err == client.ErrTimedOut
-		d.Breaker.Record(err == nil)
+		d.recordBreaker(err == nil)
 
 		// Market orders with liquidity should never be PENDING/REJECTED.
 		correct := resp.Status == "FILLED" || resp.Status == "PARTIAL"

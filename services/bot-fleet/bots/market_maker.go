@@ -20,7 +20,7 @@ func runMarketMaker(ctx context.Context, botID string, d Deps) {
 			return
 		case <-time.After(jitter(10*time.Millisecond, 0.3)):
 		}
-		if !d.Breaker.Allow() {
+		if !d.allowBreaker() {
 			continue
 		}
 
@@ -57,7 +57,7 @@ func (d Deps) sendLimit(ctx context.Context, botID, persona, typ string, price, 
 	resp, _, err := d.Client.SubmitOrder(ctx, client.OrderRequest{OrderID: oid, Type: typ, Price: price, Quantity: qty})
 	acked := time.Now().UnixNano()
 	timedOut := err == client.ErrTimedOut
-	d.Breaker.Record(err == nil)
+	d.recordBreaker(err == nil)
 	correct, _ := ValidateFill(expected, resp.Status, resp.FilledPrice, resp.FilledQuantity)
 	d.measureAndEmit(seq, PhaseLoad, oid, botID, persona, typ, sent, acked, price, qty, expected, resp.Status, resp.FilledPrice, resp.FilledQuantity, correct && !timedOut, timedOut)
 	return oid
@@ -71,7 +71,7 @@ func (d Deps) sendCancel(ctx context.Context, botID, persona, orderID string, bo
 	resp, _, err := d.Client.CancelOrder(ctx, orderID)
 	acked := time.Now().UnixNano()
 	timedOut := err == client.ErrTimedOut
-	d.Breaker.Record(err == nil)
+	d.recordBreaker(err == nil)
 	correct := resp.Status == "CANCELLED" || resp.Status == "NOT_FOUND" || resp.Status == "ALREADY_FILLED"
 	expected := ExpectedFill{Status: "CANCELLED"}
 	d.measureAndEmit(seq, PhaseLoad, orderID, botID, persona, "CANCEL", sent, acked, 0, 0, expected, resp.Status, 0, 0, correct && !timedOut, timedOut)
