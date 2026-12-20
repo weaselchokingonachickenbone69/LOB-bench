@@ -56,8 +56,9 @@ func (v *CorrectnessValidator) ValidateBatch(events []model.TelemetryEvent) []mo
 		return ordered[i].event.SequenceNumber < ordered[j].event.SequenceNumber
 	})
 
+	loadSeeded := make(map[string]bool)
 	results := make([]model.ValidationResult, len(events))
-	for _, item := range ordered {
+	for i, item := range ordered {
 		e := item.event
 		// Create the book on first sight of a contestant, and reset it when a
 		// new test starts. Resetting keeps the shadow book in sync with the
@@ -67,8 +68,26 @@ func (v *CorrectnessValidator) ValidateBatch(events []model.TelemetryEvent) []mo
 		if book == nil || (seen && prev != e.TestID) {
 			book = NewOrderBook()
 			v.books[e.ContestantID] = book
+			delete(loadSeeded, e.ContestantID)
 		}
 		v.lastTestID[e.ContestantID] = e.TestID
+
+		// Once entering the concurrent load phase for this test, pre-seed all
+		// load-phase limit quotes present in this batch for this contestant/test
+		// so valid microsecond TCP reordering between maker & taker never flags
+		// PriceEverQuoted false. Strictly skipped during PhaseCorrectness.
+		if e.Phase == model.PhaseLoad && !loadSeeded[e.ContestantID] {
+			loadSeeded[e.ContestantID] = true
+			for _, future := range ordered[i:] {
+				fe := future.event
+				if fe.ContestantID != e.ContestantID || fe.TestID != e.TestID || fe.Phase != model.PhaseLoad {
+					continue
+				}
+				if fe.OrderType == "LIMIT_BUY" || fe.OrderType == "LIMIT_SELL" {
+					book.RecordLoadQuote(fe.Price, fe.OrderType == "LIMIT_BUY")
+				}
+			}
+		}
 
 		expected := book.ProcessOrder(Order{
 			ID:           e.OrderID,

@@ -1,6 +1,5 @@
 import { useLeaderboardFeed } from '@/hooks/useWebSocket';
 import { LeaderboardTable } from '@/components/LeaderboardTable/LeaderboardTable';
-import { EventTicker } from './EventTicker';
 import { Card } from '@/components/UI';
 
 const dot = {
@@ -37,7 +36,6 @@ export function LeaderboardPage() {
           <LeaderboardTable entries={entries} />
         </Card>
       </div>
-      <EventTicker />
     </div>
   );
 }

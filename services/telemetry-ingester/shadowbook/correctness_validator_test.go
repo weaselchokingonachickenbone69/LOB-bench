@@ -205,3 +205,27 @@ func TestValidateBatch_UnsortedInputAligned(t *testing.T) {
 		t.Fatalf("index 2 (seq 1 resting sell) should be correct, got %+v", res[2])
 	}
 }
+
+func TestLoadPhaseBatchQuoteSeedingToleratesMicrosecondReorder(t *testing.T) {
+	v := NewCorrectnessValidator()
+	// Concurrent bots often race by microseconds: a MARKET_SELL taken at seq=10
+	// can land at the server right after a LIMIT_BUY @55.06 taken at seq=11,
+	// filling @55.06. Both are in the same load-phase batch and should pass
+	// without false impossible-price violations.
+	evs := []model.TelemetryEvent{
+		{
+			ContestantID: "c", TestID: "t1", Phase: model.PhaseLoad,
+			OrderID: "ms1", OrderType: "MARKET_SELL", Price: 0, Quantity: 5, SequenceNumber: 10,
+			ActualFill: model.Fill{Status: "PARTIAL", Price: 55.06, Quantity: 1},
+		},
+		{
+			ContestantID: "c", TestID: "t1", Phase: model.PhaseLoad,
+			OrderID: "lb1", OrderType: "LIMIT_BUY", Price: 55.06, Quantity: 1, SequenceNumber: 11,
+			ActualFill: model.Fill{Status: "PENDING"},
+		},
+	}
+	res := v.ValidateBatch(evs)
+	if !res[0].Correct || res[0].HardViolation {
+		t.Fatalf("expected reordered load fill at 55.06 to pass, got %+v", res[0])
+	}
+}

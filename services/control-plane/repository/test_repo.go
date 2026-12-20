@@ -119,7 +119,7 @@ func (r *PostgresTestRepository) SetFailureReason(ctx context.Context, testID, r
 
 func (r *PostgresTestRepository) MarkEnded(ctx context.Context, testID string, score float64) error {
 	_, err := r.pool.Exec(ctx,
-		`UPDATE tests SET ended_at = NOW(), final_score = $2 WHERE id = $1`, testID, score)
+		`UPDATE tests SET status = 'completed', ended_at = NOW(), final_score = $2, updated_at = NOW() WHERE id = $1`, testID, score)
 	return err
 }
 

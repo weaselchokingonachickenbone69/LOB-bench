@@ -28,13 +28,6 @@
 }
 
 @layer utilities {
-  .ticker-scroll {
-    animation: ticker 30s linear infinite;
-  }
-  @keyframes ticker {
-    from { transform: translateX(100%); }
-    to { transform: translateX(-100%); }
-  }
   .flash-up {
     animation: flashUp 1s ease-out;
   }

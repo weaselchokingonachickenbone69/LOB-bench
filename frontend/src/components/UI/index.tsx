@@ -69,6 +69,7 @@ export function statusVariant(status: string): BadgeVariant {
     case 'running':
       return 'info';
     case 'failed':
+    case 'disqualified':
       return 'danger';
     default:
       return 'neutral';

@@ -23,12 +23,10 @@ export function AppLayout({ children }: { children: React.ReactNode }) {
     <div className="min-h-screen flex flex-col">
       <nav className="bg-surface-secondary border-b border-surface-tertiary p-4 flex gap-4 items-center">
         <div className="font-bold font-mono text-xl mr-8 flex items-center">
-          <span className="text-accent-green mr-2">█</span> TradeForge
+          <span className="text-accent-green mr-2">█</span> LOB-bench
         </div>
         <NavLink to="/leaderboard">Leaderboard</NavLink>
         <NavLink to="/submit">Submit</NavLink>
-        <NavLink to="/progress">Progress</NavLink>
-        <NavLink to="/admin">Admin</NavLink>
         <div className="ml-auto font-mono text-xs text-gray-500">
           {key ? (
             <button onClick={() => { clearApiKey(); location.reload(); }} className="hover:text-gray-300">

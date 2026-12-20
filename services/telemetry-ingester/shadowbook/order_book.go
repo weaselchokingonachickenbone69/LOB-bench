@@ -240,6 +240,24 @@ func (b *OrderBook) cancel(orderID string) ExpectedFill {
 	return ExpectedFill{Status: StatusNotFound}
 }
 
+// RecordLoadQuote records a concurrent load-phase limit quote in the
+// ordering-independent liquidity facts so microsecond network reordering inside
+// a batch cannot trigger false impossible-price violations against an honest book.
+func (b *OrderBook) RecordLoadQuote(price float64, isBuy bool) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.seenPrices[priceCents(price)] = true
+	if isBuy {
+		if price > b.maxBidEver {
+			b.maxBidEver = price
+		}
+	} else {
+		if price < b.minAskEver {
+			b.minAskEver = price
+		}
+	}
+}
+
 // LiquidityFacts is an immutable snapshot of the ordering-independent facts the
 // validator needs for hard-violation checks.
 type LiquidityFacts struct {

@@ -70,6 +70,13 @@ func (t *TPSCounter) GetCurrentTPS(contestantID string) float64 {
 	return float64(sum) / 5.0
 }
 
+// Reset clears all TPS buckets for a contestant when starting a new test.
+func (t *TPSCounter) Reset(contestantID string) {
+	t.mu.Lock()
+	delete(t.windows, contestantID)
+	t.mu.Unlock()
+}
+
 // GetPeakTPS returns the highest single-second count within the trailing 60s
 // window. Buckets older than the window are ignored.
 func (t *TPSCounter) GetPeakTPS(contestantID string) float64 {

@@ -28,19 +28,24 @@ func (w *RedisMetricsWriter) PublishSnapshot(ctx context.Context, s metrics.Snap
 		return nil
 	}
 	pipe := w.redis.Pipeline()
-	pipe.HSet(ctx, "metrics:"+s.ContestantID,
+	args := []any{
 		"p50_latency_us", s.P50LatencyUs,
 		"p90_latency_us", s.P90LatencyUs,
 		"p99_latency_us", s.P99LatencyUs,
 		"tps", s.CurrentTPS,
 		"peak_tps", s.PeakTPS,
-		"correctness_rate", s.CorrectnessRate,
 		"total_orders", s.TotalOrders,
 		"valid_orders", s.ValidOrders,
-		"correct_orders", s.CorrectOrders,
 		"hard_violations", s.HardViolations,
 		"last_updated_ns", time.Now().UnixNano(),
-	)
+	}
+	if s.CorrectnessEvents > 0 {
+		args = append(args,
+			"correctness_rate", s.CorrectnessRate,
+			"correct_orders", s.CorrectOrders,
+		)
+	}
+	pipe.HSet(ctx, "metrics:"+s.ContestantID, args...)
 	pipe.SAdd(ctx, "leaderboard:active_contestants", s.ContestantID)
 	_, err := pipe.Exec(ctx)
 	return err

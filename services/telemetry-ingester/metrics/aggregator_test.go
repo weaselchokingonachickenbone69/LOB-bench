@@ -74,3 +74,41 @@ func TestTPSCounter_Counts(t *testing.T) {
 		t.Fatalf("expected peak >= 1, got %v", peak)
 	}
 }
+
+func TestSustainedTPSFallbackAfterIdle(t *testing.T) {
+	r := NewRegistry()
+	a := r.Get("c1")
+	for i := int64(0); i < 200; i++ {
+		a.ProcessEvent(model.TelemetryEvent{
+			ContestantID: "c1",
+			Phase:        model.PhaseLoad,
+			LatencyUs:    100,
+			SentAtNs:     1_000_000_000 + i*10_000_000, // 2 seconds total span
+			AckedAtNs:    1_000_100_000 + i*10_000_000,
+		}, model.ValidationResult{Correct: true})
+	}
+	s := a.GetSnapshot()
+	if s.CurrentTPS <= 0 {
+		t.Fatalf("expected sustained TPS fallback > 0 when sliding buckets haven't rotated, got %v", s.CurrentTPS)
+	}
+	if s.PeakTPS < 1 {
+		t.Fatalf("expected PeakTPS >= 1, got %v", s.PeakTPS)
+	}
+}
+
+func TestRegistry_ResetsPerTestID(t *testing.T) {
+	r := NewRegistry()
+	a1 := r.GetForTest("c1", "test-1")
+	a1.ProcessEvent(model.TelemetryEvent{ContestantID: "c1", TestID: "test-1", Phase: model.PhaseCorrectness}, model.ValidationResult{Correct: true})
+	if s := a1.GetSnapshot(); s.TotalOrders != 1 {
+		t.Fatalf("want 1 order in test-1, got %d", s.TotalOrders)
+	}
+
+	a2 := r.GetForTest("c1", "test-2")
+	if a2 == a1 {
+		t.Fatal("expected new Aggregator instance when testID changed")
+	}
+	if s := a2.GetSnapshot(); s.TotalOrders != 0 {
+		t.Fatalf("expected fresh 0 orders for test-2, got %d", s.TotalOrders)
+	}
+}

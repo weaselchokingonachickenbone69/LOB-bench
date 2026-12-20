@@ -111,7 +111,7 @@ func (r *Recovery) recoverOrphan(ctx context.Context, o *repository.Test) {
 	}
 
 	remaining := remainingDuration(o, r.cfg.DefaultDurationSec)
-	if remaining > 0 {
+	if remaining > 0 && o.Status != "stopping" {
 		if err := r.repo.ClaimRecovery(ctx, o.ID, r.cfg.InstanceID); err != nil {
 			r.logger.Error("claim recovery failed", "test_id", o.ID, "error", err)
 			return
@@ -119,6 +119,20 @@ func (r *Recovery) recoverOrphan(ctx context.Context, o *repository.Test) {
 		r.sm.RegisterRecoveredTimer(o.ID, o.ContestantID, remaining)
 		orphansRecovered.Inc()
 		r.logger.Info("orphan re-registered", "test_id", o.ID, "remaining", remaining)
+		return
+	}
+	if o.Status == "stopping" {
+		score := 0.0
+		if r.sm.scorer != nil {
+			if s, err := r.sm.scorer.ComputeContestantScore(ctx, o.ContestantID); err == nil {
+				score = s
+			}
+		}
+		_ = r.repo.MarkEnded(ctx, o.ID, score)
+		if r.redis != nil {
+			r.redis.HSet(ctx, "metrics:"+o.ContestantID, "test_status", "completed", "composite_score", score)
+		}
+		r.sm.DropLocal(o.ID)
 		return
 	}
 	_ = r.sm.StopTest(ctx, o.ID, "recovered_past_duration")

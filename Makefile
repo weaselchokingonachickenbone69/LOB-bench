@@ -82,7 +82,7 @@ security-scan: ## Scan images and Go code
 	@for svc in $(SERVICES); do (cd services/$$svc && go mod verify); done
 
 check-kafka-lag:
-	docker exec $$(docker ps -qf name=kafka) kafka-consumer-groups.sh \
+	docker exec $$(docker ps -qf name=kafka) /bin/kafka-consumer-groups \
 		--bootstrap-server localhost:9092 --describe --group telemetry-ingesters
 
 clean: ## Tear down stack and prune

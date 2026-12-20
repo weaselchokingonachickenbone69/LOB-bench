@@ -9,7 +9,9 @@ export interface LeaderboardEntry {
   p99_us: number;
   tps: number;
   correctness_rate: number;
-  status: 'running' | 'completed' | 'failed' | 'idle';
+  valid_orders?: number;
+  disqualified?: boolean;
+  status: 'running' | 'completed' | 'failed' | 'idle' | 'disqualified';
   last_updated_ns?: number;
   rankChange?: number;
 }
@@ -49,8 +51,11 @@ export interface TestConfig {
 export interface TestResult {
   test: {
     id: string;
+    contestant_id?: string;
     status: string;
+    duration_seconds?: number;
     final_score?: number;
+    failure_reason?: string;
   };
   live_metrics: Record<string, string>;
 }

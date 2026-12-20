@@ -216,11 +216,11 @@ func (sm *TestStateMachine) StartTest(ctx context.Context, req StartTestRequest)
 	return nil
 }
 
-// StopTest transitions running -> completed, publishes STOP_TEST, waits briefly
+// StopTest transitions running -> stopping, publishes STOP_TEST, waits briefly
 // for telemetry to settle, computes final_score via the shared scorer, and
-// stamps ended_at + final_score in Postgres.
+// atomically stamps status='completed', ended_at, and final_score in Postgres.
 func (sm *TestStateMachine) StopTest(ctx context.Context, testID, reason string) error {
-	ok, err := sm.repo.CASStatus(ctx, testID, "running", "completed", sm.cfg.InstanceID)
+	ok, err := sm.repo.CASStatus(ctx, testID, "running", "stopping", sm.cfg.InstanceID)
 	if err != nil {
 		return err
 	}

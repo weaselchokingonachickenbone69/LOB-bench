@@ -1,8 +1,10 @@
 package metrics
 
 import (
+	"math"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/trade-eval/telemetry-ingester/latency"
 	"github.com/trade-eval/telemetry-ingester/model"
@@ -10,17 +12,18 @@ import (
 
 // Snapshot is a point-in-time view of a contestant's metrics.
 type Snapshot struct {
-	ContestantID    string
-	P50LatencyUs    int64
-	P90LatencyUs    int64
-	P99LatencyUs    int64
-	CurrentTPS      float64
-	PeakTPS         float64
-	TotalOrders     int64
-	ValidOrders     int64 // non-timed-out orders; used for the disqualification rule
-	CorrectOrders   int64 // exact-correct orders in the serialized correctness phase
-	HardViolations  int64 // impossible fills detected in any phase
-	CorrectnessRate float64
+	ContestantID      string
+	P50LatencyUs      int64
+	P90LatencyUs      int64
+	P99LatencyUs      int64
+	CurrentTPS        float64
+	PeakTPS           float64
+	TotalOrders       int64
+	ValidOrders       int64 // non-timed-out orders; used for the disqualification rule
+	CorrectOrders     int64 // exact-correct orders in the serialized correctness phase
+	CorrectnessEvents int64 // correctness-phase events + hard violations evaluated so far
+	HardViolations    int64 // impossible fills detected in any phase
+	CorrectnessRate   float64
 }
 
 // Aggregator combines latency, TPS, and correctness for one contestant.
@@ -35,12 +38,16 @@ type Aggregator struct {
 	totalHistMu      sync.Mutex
 	tps              *TPSCounter
 	contestantID     string
+	testID           string
 	totalOrders      atomic.Int64
 	correctnessTotal atomic.Int64 // denominator of the correctness rate
 	correctOrders    atomic.Int64 // correctness-phase exact-correct events
 	timedOutOrders   atomic.Int64
 	incorrectOrders  atomic.Int64
 	hardViolations   atomic.Int64
+	firstEventNs     atomic.Int64
+	lastEventNs      atomic.Int64
+	maxPeakTPSBits   atomic.Uint64
 }
 
 // NewAggregator constructs an aggregator sharing a TPS counter.
@@ -58,6 +65,32 @@ func (a *Aggregator) Advance() { a.hist.Advance() }
 
 // ProcessEvent updates counters for one event.
 func (a *Aggregator) ProcessEvent(e model.TelemetryEvent, v model.ValidationResult) {
+	evNs := e.AckedAtNs
+	if evNs <= 0 {
+		evNs = e.SentAtNs
+	}
+	if evNs <= 0 {
+		evNs = time.Now().UnixNano()
+	}
+	for {
+		cur := a.firstEventNs.Load()
+		if cur != 0 && cur <= evNs {
+			break
+		}
+		if a.firstEventNs.CompareAndSwap(cur, evNs) {
+			break
+		}
+	}
+	for {
+		cur := a.lastEventNs.Load()
+		if cur >= evNs {
+			break
+		}
+		if a.lastEventNs.CompareAndSwap(cur, evNs) {
+			break
+		}
+	}
+
 	a.totalOrders.Add(1)
 	a.tps.Record(e.ContestantID)
 	a.hist.Record(e.LatencyUs)
@@ -113,18 +146,43 @@ func (a *Aggregator) GetSnapshot() Snapshot {
 	if ctotal > 0 {
 		rate = float64(correct) / float64(ctotal)
 	}
+
+	currTPS := a.tps.GetCurrentTPS(a.contestantID)
+	peakTPS := a.tps.GetPeakTPS(a.contestantID)
+	for {
+		prevBits := a.maxPeakTPSBits.Load()
+		prev := math.Float64frombits(prevBits)
+		if prev >= peakTPS {
+			peakTPS = prev
+			break
+		}
+		if a.maxPeakTPSBits.CompareAndSwap(prevBits, math.Float64bits(peakTPS)) {
+			break
+		}
+	}
+	// Preserve sustained average TPS once live activity ends so leaderboard
+	// ranking remains accurate when contestants finish at different times.
+	if currTPS == 0 && total > 0 {
+		elapsedSec := float64(a.lastEventNs.Load()-a.firstEventNs.Load()) / 1e9
+		if elapsedSec < 1.0 {
+			elapsedSec = 1.0
+		}
+		currTPS = float64(total) / elapsedSec
+	}
+
 	return Snapshot{
-		ContestantID:    a.contestantID,
-		P50LatencyUs:    p50,
-		P90LatencyUs:    p90,
-		P99LatencyUs:    p99,
-		CurrentTPS:      a.tps.GetCurrentTPS(a.contestantID),
-		PeakTPS:         a.tps.GetPeakTPS(a.contestantID),
-		TotalOrders:     total,
-		ValidOrders:     valid,
-		CorrectOrders:   correct,
-		HardViolations:  a.hardViolations.Load(),
-		CorrectnessRate: rate,
+		ContestantID:      a.contestantID,
+		P50LatencyUs:      p50,
+		P90LatencyUs:      p90,
+		P99LatencyUs:      p99,
+		CurrentTPS:        currTPS,
+		PeakTPS:           peakTPS,
+		TotalOrders:       total,
+		ValidOrders:       valid,
+		CorrectOrders:     correct,
+		CorrectnessEvents: ctotal,
+		HardViolations:    a.hardViolations.Load(),
+		CorrectnessRate:   rate,
 	}
 }
 
@@ -142,17 +200,37 @@ func NewRegistry() *Registry {
 
 // Get returns (creating if needed) the aggregator for a contestant.
 func (r *Registry) Get(contestantID string) *Aggregator {
+	return r.GetForTest(contestantID, "")
+}
+
+// GetForTest returns the aggregator for (contestantID, testID), resetting state
+// whenever a contestant begins a new testID so consecutive runs stay isolated.
+func (r *Registry) GetForTest(contestantID, testID string) *Aggregator {
 	r.mu.RLock()
 	a := r.aggs[contestantID]
 	r.mu.RUnlock()
-	if a != nil {
+	if a != nil && (testID == "" || a.testID == "" || a.testID == testID) {
+		if testID != "" && a.testID == "" {
+			r.mu.Lock()
+			if cur := r.aggs[contestantID]; cur == a && cur.testID == "" {
+				cur.testID = testID
+			}
+			r.mu.Unlock()
+		}
 		return a
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if a = r.aggs[contestantID]; a == nil {
+	a = r.aggs[contestantID]
+	if a == nil || (testID != "" && a.testID != "" && a.testID != testID) {
+		if testID != "" {
+			r.tps.Reset(contestantID)
+		}
 		a = NewAggregator(contestantID, r.tps)
+		a.testID = testID
 		r.aggs[contestantID] = a
+	} else if testID != "" && a.testID == "" {
+		a.testID = testID
 	}
 	return a
 }

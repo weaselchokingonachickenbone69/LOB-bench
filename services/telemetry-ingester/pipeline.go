@@ -40,9 +40,9 @@ func (p *Pipeline) ProcessBatch(events []model.TelemetryEvent) error {
 	}
 	samples := make([]storage.LatencySample, 0, len(events))
 	for contestantID, evs := range byContestant {
-		agg := p.registry.Get(contestantID)
 		results := p.validator.ValidateBatch(evs)
 		for i, e := range evs {
+			agg := p.registry.GetForTest(contestantID, e.TestID)
 			agg.ProcessEvent(e, results[i])
 			eventsProcessed.Inc()
 			if results[i].Correct {

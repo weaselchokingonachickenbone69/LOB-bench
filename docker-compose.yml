@@ -180,8 +180,11 @@ services:
         condition: service_healthy
     healthcheck:
       disable: true
+    # Dual-homed alongside build-worker and bot-fleet so crash_recovery.go can
+    # probe http://<target_ip>:<target_port>/health on contestant sandboxes.
     networks:
       - lob-bench-net
+      - contestant-isolated
 
   # ── Build Worker ───────────────────────────────────────────────────────────
   build-worker:

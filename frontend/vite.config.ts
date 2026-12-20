@@ -2,6 +2,8 @@ import { defineConfig } from 'vite'
 import react from '@vitejs/plugin-react'
 import path from 'path'
 
+const controlPlaneTarget = process.env.CONTROL_PLANE_URL || 'http://localhost:8080'
+
 export default defineConfig({
   plugins: [react()],
   resolve: {
@@ -13,11 +15,11 @@ export default defineConfig({
     port: 3000,
     proxy: {
       '/v1': {
-        target: 'http://localhost:8080',
+        target: controlPlaneTarget,
         changeOrigin: true,
       },
       '/ws': {
-        target: 'ws://localhost:8084',
+        target: controlPlaneTarget.replace(/^http/, 'ws'),
         ws: true,
       },
     },

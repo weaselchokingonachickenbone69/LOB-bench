@@ -98,6 +98,7 @@ func (m *memTestStore) MarkEnded(_ context.Context, testID string, score float64
 	m.lastScore = score
 	if t, ok := m.tests[testID]; ok {
 		now := time.Now()
+		t.Status = "completed"
 		t.EndedAt = &now
 		t.FinalScore = &score
 	}

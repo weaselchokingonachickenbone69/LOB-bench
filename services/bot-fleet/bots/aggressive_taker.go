@@ -24,7 +24,7 @@ func runAggressiveTaker(ctx context.Context, botID string, d Deps) {
 			typ = "MARKET_SELL"
 		}
 		buy = !buy
-		qty := randFloat(10, 100)
+		qty := round2(randFloat(10, 100))
 
 		oid := generateOrderID()
 		seq := d.nextSeq()

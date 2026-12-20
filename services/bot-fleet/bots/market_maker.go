@@ -25,7 +25,7 @@ func runMarketMaker(ctx context.Context, botID string, d Deps) {
 		}
 
 		mid *= 1 + randFloat(-0.0005, 0.0005)
-		size := randFloat(1, 20)
+		size := round2(randFloat(1, 20))
 		bid := round2(mid * (1 - spreadBPS/20000))
 		ask := round2(mid * (1 + spreadBPS/20000))
 
