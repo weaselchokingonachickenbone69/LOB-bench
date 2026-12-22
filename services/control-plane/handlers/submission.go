@@ -114,7 +114,10 @@ func (h *Handlers) CreateSubmission(w http.ResponseWriter, r *http.Request) {
 	job := buildJob{SubmissionID: subID, ContestantID: contestant.ID, Language: language}
 	if b, err := json.Marshal(job); err == nil && h.d.Producer != nil {
 		if err := h.d.Producer.Produce(r.Context(), h.d.BuildJobsTopic, []byte(subID), b); err != nil {
-			h.d.Logger.Warn("kafka publish failed", "error", err)
+			h.d.Logger.Error("kafka publish failed", "submission_id", subID, "error", err)
+			_ = h.d.Submissions.UpdateStatus(r.Context(), subID, "failed", "enqueue failed: "+err.Error())
+			apierrors.WriteJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "failed to enqueue build job"})
+			return
 		}
 	}
 

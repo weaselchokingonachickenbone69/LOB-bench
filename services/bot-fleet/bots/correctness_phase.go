@@ -75,7 +75,20 @@ func RunCorrectnessPhase(ctx context.Context, botID string, d Deps) {
 	submit("MARKET_SELL", 0, 5) // no bids left -> REJECTED
 
 	// Cross a fresh resting ask with a larger limit buy (partial rest).
-	submit("LIMIT_SELL", 100, 20) // rests -> PENDING
-	rest := submit("LIMIT_BUY", 100, 30) // fills 20 @ 100, 10 rests -> PARTIAL
+	submit("LIMIT_SELL", 100, 20)         // rests -> PENDING
+	rest := submit("LIMIT_BUY", 100, 30)  // fills 20 @ 100, 10 rests -> PARTIAL
 	cancel(rest)                          // cancels the resting remainder -> CANCELLED
+
+	// Best-price priority: place worse ask (105) before better ask (103).
+	highAsk := submit("LIMIT_SELL", 105, 5) // rests -> PENDING
+	submit("LIMIT_SELL", 103, 5)            // rests -> PENDING
+	submit("LIMIT_BUY", 105, 5)             // must fill @ 103, not 105 -> FILLED
+
+	// FIFO time priority + ALREADY_FILLED: two asks at same price 104.
+	firstAsk := submit("LIMIT_SELL", 104, 5)  // rests -> PENDING
+	secondAsk := submit("LIMIT_SELL", 104, 5) // rests -> PENDING
+	submit("MARKET_BUY", 0, 5)                // must consume firstAsk -> FILLED @ 104
+	cancel(firstAsk)                          // -> ALREADY_FILLED
+	cancel(secondAsk)                         // -> CANCELLED
+	cancel(highAsk)                           // clean up book -> CANCELLED
 }

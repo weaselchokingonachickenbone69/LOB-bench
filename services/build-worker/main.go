@@ -8,8 +8,6 @@ import (
 	"os"
 	"os/signal"
 	"syscall"
-	"time"
-
 	"github.com/docker/docker/client"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/redis/go-redis/v9"
@@ -89,9 +87,6 @@ func run() error {
 		}
 	}
 
-	logger.Info("draining containers")
-	shutdownCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
-	cm.StopAll(shutdownCtx)
+	logger.Info("build-worker shutting down; leaving running sandboxes intact for RecoverActive")
 	return nil
 }

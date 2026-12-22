@@ -6,6 +6,7 @@ import (
 	"math"
 	"sort"
 	"sync"
+	"time"
 )
 
 // FillStatus values. These are the exact statuses the published API contract
@@ -61,10 +62,12 @@ type OrderBook struct {
 
 	// Hard-violation facts, accumulated across the whole test, never reset until
 	// a new test starts (a fresh book is created).
-	filled     map[string]bool  // order IDs that ever fully filled
-	seenPrices map[int64]bool   // every limit price ever quoted, in cents
-	minAskEver float64          // lowest LIMIT_SELL price ever quoted; +Inf if none
-	maxBidEver float64          // highest LIMIT_BUY price ever quoted; -Inf if none
+	filled     map[string]bool // order IDs that ever fully filled
+	seenPrices map[int64]bool  // every limit price ever quoted, in cents
+	newPrices  []int64         // price cents added since last DrainNewPrices
+	minAskEver float64         // lowest LIMIT_SELL price ever quoted; +Inf if none
+	maxBidEver float64         // highest LIMIT_BUY price ever quoted; -Inf if none
+	lastSeen   time.Time
 }
 
 // NewOrderBook constructs an empty book.
@@ -75,6 +78,15 @@ func NewOrderBook() *OrderBook {
 		seenPrices: make(map[int64]bool),
 		minAskEver: math.Inf(1),
 		maxBidEver: math.Inf(-1),
+		lastSeen:   time.Now(),
+	}
+}
+
+func (b *OrderBook) recordPriceLocked(price float64) {
+	c := priceCents(price)
+	if !b.seenPrices[c] {
+		b.seenPrices[c] = true
+		b.newPrices = append(b.newPrices, c)
 	}
 }
 
@@ -82,6 +94,7 @@ func NewOrderBook() *OrderBook {
 func (b *OrderBook) ProcessOrder(o Order) ExpectedFill {
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	b.lastSeen = time.Now()
 	ord := &o
 	ord.RemainingQty = o.Quantity
 
@@ -89,12 +102,12 @@ func (b *OrderBook) ProcessOrder(o Order) ExpectedFill {
 	// liquidity at its price regardless of whether it rests or crosses.
 	switch o.Type {
 	case "LIMIT_BUY":
-		b.seenPrices[priceCents(o.Price)] = true
+		b.recordPriceLocked(o.Price)
 		if o.Price > b.maxBidEver {
 			b.maxBidEver = o.Price
 		}
 	case "LIMIT_SELL":
-		b.seenPrices[priceCents(o.Price)] = true
+		b.recordPriceLocked(o.Price)
 		if o.Price < b.minAskEver {
 			b.minAskEver = o.Price
 		}
@@ -144,6 +157,7 @@ func (b *OrderBook) matchMarket(o *Order, levels *[]priceLevel) ExpectedFill {
 			if resting.RemainingQty == 0 {
 				delete(b.orders, resting.ID)
 				b.filled[resting.ID] = true
+				lvl.Orders[0] = nil
 				lvl.Orders = lvl.Orders[1:]
 			}
 		}
@@ -178,6 +192,7 @@ func (b *OrderBook) matchLimit(o *Order, levels *[]priceLevel, isBuy bool) Expec
 			if resting.RemainingQty == 0 {
 				delete(b.orders, resting.ID)
 				b.filled[resting.ID] = true
+				lvl.Orders[0] = nil
 				lvl.Orders = lvl.Orders[1:]
 			}
 		}
@@ -246,7 +261,8 @@ func (b *OrderBook) cancel(orderID string) ExpectedFill {
 func (b *OrderBook) RecordLoadQuote(price float64, isBuy bool) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	b.seenPrices[priceCents(price)] = true
+	b.lastSeen = time.Now()
+	b.recordPriceLocked(price)
 	if isBuy {
 		if price > b.maxBidEver {
 			b.maxBidEver = price
@@ -256,6 +272,80 @@ func (b *OrderBook) RecordLoadQuote(price float64, isBuy bool) {
 			b.minAskEver = price
 		}
 	}
+}
+
+// DrainNewPrices returns and clears price cents recorded since the last drain.
+func (b *OrderBook) DrainNewPrices() []int64 {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if len(b.newPrices) == 0 {
+		return nil
+	}
+	out := b.newPrices
+	b.newPrices = nil
+	return out
+}
+
+// HydrateFacts restores persisted liquidity facts into an OrderBook after a
+// telemetry-ingester restart without re-queueing those prices for persistence.
+func (b *OrderBook) HydrateFacts(minAsk, maxBid float64, prices []int64) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if minAsk < b.minAskEver {
+		b.minAskEver = minAsk
+	}
+	if maxBid > b.maxBidEver {
+		b.maxBidEver = maxBid
+	}
+	for _, c := range prices {
+		b.seenPrices[c] = true
+	}
+	b.lastSeen = time.Now()
+}
+
+// Touch updates the last-seen timestamp used for idle-book eviction.
+func (b *OrderBook) Touch() {
+	b.mu.Lock()
+	b.lastSeen = time.Now()
+	b.mu.Unlock()
+}
+
+// Clone returns a deep copy of the OrderBook for rollback if a DB write fails
+// during a correctness-phase batch.
+func (b *OrderBook) Clone() *OrderBook {
+	b.mu.RLock()
+	defer b.mu.RUnlock()
+	cp := &OrderBook{
+		orders:     make(map[string]*Order, len(b.orders)),
+		filled:     make(map[string]bool, len(b.filled)),
+		seenPrices: make(map[int64]bool, len(b.seenPrices)),
+		newPrices:  append([]int64(nil), b.newPrices...),
+		minAskEver: b.minAskEver,
+		maxBidEver: b.maxBidEver,
+		lastSeen:   b.lastSeen,
+	}
+	for k, v := range b.filled {
+		cp.filled[k] = v
+	}
+	for k, v := range b.seenPrices {
+		cp.seenPrices[k] = v
+	}
+	copyLevels := func(src []priceLevel) []priceLevel {
+		dst := make([]priceLevel, len(src))
+		for i, lvl := range src {
+			ords := make([]*Order, len(lvl.Orders))
+			for j, o := range lvl.Orders {
+				oc := *o
+				ords[j] = &oc
+				cp.orders[oc.ID] = &oc
+			}
+			dst[i] = priceLevel{Price: lvl.Price, Orders: ords}
+		}
+		return dst
+	}
+	cp.bids = copyLevels(b.bids)
+	cp.asks = copyLevels(b.asks)
+	return cp
 }
 
 // LiquidityFacts is an immutable snapshot of the ordering-independent facts the

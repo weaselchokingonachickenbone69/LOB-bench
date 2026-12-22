@@ -134,6 +134,19 @@ func (m *ContainerManager) StopContainer(ctx context.Context, submissionID strin
 	return nil
 }
 
+// CleanupRaw stops and removes a container and image that have not yet been
+// registered in the in-memory active map (e.g. after a failed health probe).
+func (m *ContainerManager) CleanupRaw(ctx context.Context, containerID, imageName string) {
+	timeout := 10
+	if containerID != "" {
+		_ = m.cli.ContainerStop(ctx, containerID, container.StopOptions{Timeout: &timeout})
+		_ = m.cli.ContainerRemove(ctx, containerID, container.RemoveOptions{Force: true})
+	}
+	if imageName != "" {
+		_, _ = m.cli.ImageRemove(ctx, imageName, types.ImageRemoveOptions{Force: true, PruneChildren: true})
+	}
+}
+
 // StopAll stops every tracked container; blocks until done.
 func (m *ContainerManager) StopAll(ctx context.Context) {
 	m.mu.RLock()

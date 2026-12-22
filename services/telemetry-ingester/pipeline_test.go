@@ -79,11 +79,35 @@ func TestReorderBufferWithPipelineCommitsInOrder(t *testing.T) {
 
 	rb.flush()
 
-	if len(committed) != 2 || committed[0] != 4 || committed[1] != 5 {
-		t.Fatalf("want committed offsets [4 5], got %v", committed)
+	// ReorderBuffer commits highest offset per (topic, partition): offset 5.
+	if len(committed) != 1 || committed[0] != 5 {
+		t.Fatalf("want high-water-mark committed offset [5], got %v", committed)
 	}
 	snap := p.registry.Get("bob").GetSnapshot()
 	if snap.CorrectOrders != 2 {
 		t.Fatalf("want CorrectOrders=2, got %d", snap.CorrectOrders)
+	}
+}
+
+func TestPipelineProcessBatch_SkipsDuplicateReplay(t *testing.T) {
+	tw := storage.NewTimescaleWriter(nil, 100, slog.Default())
+	p := NewPipeline(tw, nil, slog.Default())
+
+	batch := []model.TelemetryEvent{
+		{
+			ContestantID: "eve", TestID: "t1", Phase: model.PhaseCorrectness,
+			OrderID: "s1", OrderType: "LIMIT_SELL", Price: 100, Quantity: 5, SequenceNumber: 1,
+			SentAtNs: 1000, LatencyUs: 100, ActualFill: model.Fill{Status: "PENDING"},
+		},
+	}
+	if err := p.ProcessBatch(batch); err != nil {
+		t.Fatalf("first ProcessBatch failed: %v", err)
+	}
+	if err := p.ProcessBatch(batch); err != nil {
+		t.Fatalf("duplicate ProcessBatch failed: %v", err)
+	}
+	snap := p.registry.Get("eve").GetSnapshot()
+	if snap.TotalOrders != 1 {
+		t.Fatalf("duplicate replay should not double-count: want 1 got %d", snap.TotalOrders)
 	}
 }

@@ -34,6 +34,9 @@ func main() {
 func run() error {
 	instanceID := uuid.NewString()
 	cfg := loadConfig()
+	if err := cfg.validate(); err != nil {
+		return err
+	}
 	logger := initLogger(cfg)
 	slog.SetDefault(logger)
 	logger.Info("control-plane starting", "port", cfg.Port, "instance", instanceID, "environment", cfg.Environment)

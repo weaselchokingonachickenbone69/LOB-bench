@@ -28,6 +28,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <deque>
 #include <iterator>
 #include <list>
 #include <map>
@@ -177,6 +178,18 @@ struct Book {
     AskMap asks; // ascending integer cents
     std::unordered_map<std::string, OrderLoc> lookup;
     std::unordered_set<std::string> filledOrders;
+    std::deque<std::string> filledOrderRing;
+    static constexpr size_t kMaxFilledHistory = 100000;
+
+    void recordFilled(std::string id) {
+        if (filledOrders.insert(id).second) {
+            filledOrderRing.push_back(std::move(id));
+            if (filledOrderRing.size() > kMaxFilledHistory) {
+                filledOrders.erase(filledOrderRing.front());
+                filledOrderRing.pop_front();
+            }
+        }
+    }
 
     static void formatOrderResponse(std::string_view id, const char* status,
                                     double lastPx, double filled, double remaining,
@@ -224,7 +237,7 @@ struct Book {
                 front.qty -= m;
                 if (front.qty <= kEps) {
                     lookup.erase(front.id);
-                    filledOrders.insert(std::move(front.id));
+                    recordFilled(std::move(front.id));
                     q.pop_front();
                 }
             }
@@ -300,7 +313,7 @@ struct Book {
         } else {
             status = "FILLED";
             if (!idView.empty()) {
-                filledOrders.emplace(idView);
+                recordFilled(std::string(idView));
             }
         }
 
@@ -349,6 +362,7 @@ struct Book {
         asks.clear();
         lookup.clear();
         filledOrders.clear();
+        filledOrderRing.clear();
     }
 };
 

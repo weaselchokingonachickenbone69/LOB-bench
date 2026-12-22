@@ -65,10 +65,10 @@ Three core requirements shape every component:
 
 | Component | Type | Responsibility |
 |---|---|---|
-| `control-plane` | Go (`:8080`) | Authenticated REST ingress (`POST /v1/submissions`, `POST /v1/tests`, `/v1/leaderboard`), Postgres-backed test state machine (`pending -> running -> stopping -> completed/failed`), heartbeat orphan recovery, single canonical scorer (`MinValidOrders = 100`), and horizontally scalable WebSocket hub (`/ws`) via Redis pub/sub. |
-| `build-worker` | Go | Consumes `build-jobs`, reads `filename` and `artifact_bytes` directly from TimescaleDB `submissions`, runs zip-bomb/path checks, executes multi-stage container builds and CVE scans, launches hardened sandboxes, monitors container health, and emits `CONTAINER_READY` / `CONTAINER_CRASHED` to `test-commands`. |
-| `bot-fleet` | Go (`:8085`) | Consumes `DISPATCH_TEST`, `STOP_TEST`, and `CONTAINER_CRASHED` from `test-commands`, resets the target order book, runs a serialized `correctness_phase`, then spawns concurrent personas (`market_maker`, `aggressive_taker`, `spammer`, `whale`) sharing a warm HTTP/1.1 keep-alive transport and circuit breaker; exports Prometheus metrics. |
-| `telemetry-ingester` | Go (`:8083`) | Consumes `bot-telemetry`, holds events in a 100ms `ReorderBuffer` sorted by `SequenceNumber`, validates fills against `ShadowBook`, updates bounded HDR histograms & sustained TPS, runs synchronous `TimescaleWriter.WriteBatch` (`COPY`) **before** Kafka offset commit, publishes 1s Redis snapshots, and serves query-time-deduplicated history APIs. |
+| `control-plane` | Go (`:8080`) | Authenticated REST ingress (`POST /v1/submissions`, `POST /v1/tests`, `/v1/leaderboard`), Postgres-backed test state machine (`pending -> running -> stopping -> completed/failed`, partial unique index, `CASStatusFrom`), `contestant_id`-keyed Kafka commands, heartbeat orphan recovery (`ClaimRecovery`), single canonical scorer (`MinValidOrders = 100`), and horizontally scalable WebSocket hub (`/ws`) via Redis pub/sub. |
+| `build-worker` | Go | Consumes `build-jobs` with contiguous per-partition offset tracking, reads `filename` and `artifact_bytes` directly from TimescaleDB `submissions`, runs zip-bomb/path checks, executes multi-stage container builds (JSON stream error parsing) and JSON Trivy CVE scans, launches hardened sandboxes (`epoll_pwait`/`epoll_pwait2` seccomp, `AARCH64` arch map), cleans up failed probes via `CleanupRaw`, preserves live sandboxes across graceful restarts, and emits `CONTAINER_READY` / `CONTAINER_CRASHED`. |
+| `bot-fleet` | Go (`:8085`) | Consumes `DISPATCH_TEST`, `STOP_TEST`, and `CONTAINER_CRASHED` from `test-commands`, resets the target order book, runs a serialized 22-order `correctness_phase` (including best-price, FIFO, and `ALREADY_FILLED`), then spawns concurrent personas (`market_maker`, `aggressive_taker`, `spammer`, `whale`) with `math/rand/v2` + atomic IDs over a `bot_count`-scaled HTTP/1.1 keep-alive transport and single-probe `HalfOpen` circuit breaker; background Kafka producer uses `Async: false` for real drop accounting. |
+| `telemetry-ingester` | Go (`:8083`) | Consumes `bot-telemetry` into a bounded `ReorderBuffer` (`20,000`-slot semaphore, backoff retry, per-partition high-water-mark commits), runs phase-split `ShadowBook` validation keyed by `(contestant_id, test_id)` (`PhaseLoad` skips full matching), computes event-time TPS and bounded HDR histograms, runs synchronous `TimescaleWriter.WriteBatch` (`COPY`) **before** updating `lastSeq`/aggregators and committing offsets, checkpoints liquidity facts & correctness counters to Redis for crash recovery, and serves query-time-deduplicated history APIs. |
 | `frontend` | React + TS (`:3000`) | Streamlined UI with 3 core views (`Leaderboard`, `Submit`, `Results`) + `Login`, proxying `/v1/` and `/ws` directly to `control-plane:8080`. |
 
 Supporting infrastructure (3 stores):
@@ -116,7 +116,9 @@ All bots share one HTTP/1.1 connection pool (`bots/http_client.go`), guarded by 
 
 ## 6. Telemetry Durability, ShadowBook & Scoring
 
-- **At-least-once strict durability**: `TimescaleWriter` exposes synchronous `WriteBatch(ctx, samples)` calling `pool.CopyFrom` directly before `ReorderBuffer.flush()` calls `commitFn(msgs)`. If `WriteBatch` fails or the ingester is `SIGKILL`ed before flushing, Kafka offsets remain uncommitted and replay on restart.
+- **At-least-once strict durability & backpressure**: `ReorderBuffer` enforces a `20,000`-slot semaphore, retries failed `TimescaleWriter.WriteBatch` (`COPY`) calls with exponential backoff (`100ms`–`2s`), and commits only the highest offset per `(topic, partition)` after success. `Pipeline.ProcessBatch` deduplicates replays via `lastSeq`, writes before mutating aggregators, and rolls back correctness-phase books on write failure.
+- **Mid-test crash recovery**: `Pipeline` checkpoints `ShadowBook` bounds/new prices (`shadow:facts:<testID>`, `shadow:prices:<testID>`, 1h TTL) and `test_id`/`correctness_total` inside `metrics:<contestantID>`, hydrating them on restart so post-crash `PhaseLoad` fills preserve `correctness_rate = 1.0`.
+- **Event-time TPS & phase-split matching**: `TPSCounter.RecordAt` buckets orders by event timestamp (`evNs / 1e9`) so backlog drains never spike TPS; `PhaseLoad` skips full `OrderBook.ProcessOrder` matching, keeping ingester RSS at `15–60 MiB`.
 - **Query-time deduplication**: Historical endpoints in `services/telemetry-ingester/api/` wrap `latency_samples` queries in `WITH deduped AS (SELECT DISTINCT ON (sent_at_ns, bot_id, order_id) ...)` CTEs so at-least-once `COPY` replays never skew percentiles or counts.
 - **Composite Scoring Formula**:
   ```
@@ -140,18 +142,19 @@ All bots share one HTTP/1.1 connection pool (`bots/http_client.go`), guarded by 
 
 ## 8. Measured Benchmarks & Verification
 
-Verified against the live Docker Compose stack on `fast-orderbook.cpp` (`epoll` reactor + `keep-alive` + `int64_t` cents + O(1) cancel + `ALREADY_FILLED`), `sample-orderbook.cpp`, `slow-orderbook.cpp`, and `buggy-orderbook.cpp`:
+Verified against the live Docker Compose stack (8/8 tests `completed`, 0 timeouts, 0 load-phase hard violations across 2,101,193 total orders) on `fast-orderbook.cpp` (`epoll` reactor + `keep-alive` + `int64_t` cents + O(1) cancel + bounded 100k `filledOrderRing`), `sample-orderbook.cpp`, `slow-orderbook.cpp`, and `buggy-orderbook.cpp`:
 
 1. **4-Contestant Comparison (30s, 10 bots each)**:
-   - **Alice (`fast`)**: Score `100.00` | `2,380.5` TPS | `P50 278 µs` | `P99 984 µs` | `100.0%` correct (`71,420` orders)
-   - **Bob (`sample`)**: Score `67.14` | `1,692.5` TPS | `P50 652 µs` | `P99 1,960 µs` | `100.0%` correct (`50,776` orders)
-   - **Dave (`buggy`)**: Score `50.02` | `1,294.2` TPS | `P50 608 µs` | `P99 1,824 µs` | `61.5%` correct (`50,761` orders — penalized by serialized `correctness_phase`)
-   - **Carol (`slow`)**: Score `20.00` | `968.7` TPS | `P50 2,544 µs` | `P99 3,904 µs` | `100.0%` correct (`29,056` orders)
+   - **Alice (`fast`)**: Score `100.00` | `1,913.0` event TPS | `P50 401 µs` | `P99 1,727 µs` | `100.0%` correct (`22/22`, `57,394` orders)
+   - **Dave (`buggy`)**: Score `58.86` | `1,320.0` event TPS | `P50 940 µs` | `P99 2,838 µs` | `54.5%` correct (`12/22`, `39,609` orders — penalized by serialized `correctness_phase`)
+   - **Bob (`sample`)**: Score `53.67` | `1,188.9` event TPS | `P50 1,117 µs` | `P99 4,033 µs` | `100.0%` correct (`22/22`, `35,671` orders)
+   - **Carol (`slow`)**: Score `20.00` | `828.6` event TPS | `P50 2,833 µs` | `P99 5,182 µs` | `100.0%` correct (`22/22`, `24,861` orders)
 2. **200-Bot / 60s Stress Run (`fast-orderbook.cpp`)**:
-   - `1,633,608` stress orders delivered (`1,705,028` cumulative partition offset), `69,947.8` peak 5s-smoothed TPS, `27,224.4` sustained TPS, `P50 684–800 µs`, `P99 6,112–7,040 µs`, `100.0%` correctness, lag drained to `0`, `control-plane` `10.36 MiB` RSS, `bot-fleet` `25.64 MiB` RSS, `telemetry-ingester` `1.628 GiB` peak RSS (`1.529 GiB` settled).
+   - `1,461,735` stress orders delivered (`2,002,812` cumulative partition offset on p13), `30,492.2` peak live TPS, `24,359.6` event-time TPS (`23,382.0` wall TPS), `P50 880 µs`, `P90 2,457 µs`, `P99 6,074 µs`, `100.0%` (`22/22`) correctness, `0` hard violations, `0` timeouts, Kafka lag `0` across all active partitions.
+   - Memory footprint: `telemetry-ingester` **`60.27 MiB` stress peak / `15.45 MiB` idle** (down from `1.628 GiB` peak / `1.529 GiB` idle), `control-plane` `9.42 MiB`, `bot-fleet` `21.52 MiB`, `timescaledb` `1.371 GiB`.
 3. **Chaos & Security (`chaos-experiments.sh`, `container_escape_test.sh`, `pentest.sh`)**:
-   - `docker kill lob-bench-control-plane` mid-test recovered after ~62s stale heartbeat via direct sandbox `/health` probe (`remaining=16.2s`) and finished `completed` with `final_score=100`.
-   - `docker kill lob-bench-telemetry-ingester` mid-test replayed uncommitted Kafka offsets cleanly to `lag=0` and finished `completed` with `final_score=80`.
+   - `docker kill lob-bench-control-plane` mid-test (90s) recovered via guarded `ClaimRecovery` + direct sandbox `/health` probe and finished `completed` with `final_score=100.00` (`212,924` orders, `22/22` correct).
+   - `docker kill lob-bench-telemetry-ingester` mid-test (45s) hydrated `ShadowBook` liquidity facts + correctness counters from Redis, replayed uncommitted Kafka offsets cleanly to `lag=0`, and finished `completed` with `final_score=100.00` (`214,767` orders, `22/22` correct, `0` hard violations — fixing the prior `100 → 80` drop).
    - Sandbox egress blocked, rootfs read-only, privileged mount denied by seccomp/`cap-drop=ALL`, and HTTP auth/validation checks (`401`/`404`/`400`) enforced.
 
 ---

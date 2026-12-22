@@ -33,7 +33,7 @@ func NewProducer(brokers, topic string, m *metrics.Metrics) *Producer {
 			BatchSize:    1000,
 			BatchTimeout: 10 * time.Millisecond,
 			Compression:  kafka.Snappy,
-			Async:        true,
+			Async:        false,
 			RequiredAcks: kafka.RequireOne,
 			WriteTimeout: 5 * time.Second,
 			ReadTimeout:  5 * time.Second,

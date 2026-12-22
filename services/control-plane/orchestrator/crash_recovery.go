@@ -112,8 +112,13 @@ func (r *Recovery) recoverOrphan(ctx context.Context, o *repository.Test) {
 
 	remaining := remainingDuration(o, r.cfg.DefaultDurationSec)
 	if remaining > 0 && o.Status != "stopping" {
-		if err := r.repo.ClaimRecovery(ctx, o.ID, r.cfg.InstanceID); err != nil {
+		claimed, err := r.repo.ClaimRecovery(ctx, o.ID, r.cfg.InstanceID)
+		if err != nil {
 			r.logger.Error("claim recovery failed", "test_id", o.ID, "error", err)
+			return
+		}
+		if !claimed {
+			r.logger.Info("orphan recovery skipped (status changed)", "test_id", o.ID)
 			return
 		}
 		r.sm.RegisterRecoveredTimer(o.ID, o.ContestantID, remaining)

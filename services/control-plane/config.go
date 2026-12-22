@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"log/slog"
 	"os"
 	"strconv"
@@ -77,6 +78,13 @@ func loadConfig() Config {
 		LogLevel:              getEnv("LOG_LEVEL", "info"),
 		Environment:           getEnv("ENVIRONMENT", "development"),
 	}
+}
+
+func (c Config) validate() error {
+	if c.Environment == "production" && c.AdminAPIKey == "admin-dev-key-change-in-production" {
+		return errors.New("refusing to start in production with default ADMIN_API_KEY")
+	}
+	return nil
 }
 
 func getEnv(key, fallback string) string {

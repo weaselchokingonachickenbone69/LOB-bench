@@ -48,7 +48,7 @@ test-race: ## Run tests with the race detector
 	done
 
 test-integration: ## Run integration tests (requires docker)
-	go test -v -timeout 300s ./tests/integration/... 2>/dev/null || echo "no integration module"
+	bash scripts/integration-test.sh
 
 bench: ## Run benchmarks
 	@for svc in $(SERVICES); do \

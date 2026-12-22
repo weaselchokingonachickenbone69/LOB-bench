@@ -16,6 +16,7 @@
 #include <string>
 #include <thread>
 #include <unordered_map>
+#include <unordered_set>
 
 // ----- minimal JSON helpers (good enough for the fixed request shapes) -----
 static std::string jsonStr(const std::string& body, const std::string& key) {
@@ -54,6 +55,7 @@ struct Book {
     std::map<double, std::deque<Order>, std::greater<double>> bids;  // high first
     std::map<double, std::deque<Order>> asks;                        // low first
     std::unordered_map<std::string, std::pair<bool, double>> lookup; // id -> (isBuy, price)
+    std::unordered_set<std::string> filledOrders;
 
     std::string handleOrder(const std::string& body) {
         std::this_thread::sleep_for(std::chrono::milliseconds(2));
@@ -74,7 +76,7 @@ struct Book {
                 while (remaining > 0 && !q.empty()) {
                     double m = std::min(remaining, q.front().qty);
                     filled += m; lastPx = it->first; remaining -= m; q.front().qty -= m;
-                    if (q.front().qty <= 0) { lookup.erase(q.front().id); q.pop_front(); }
+                    if (q.front().qty <= 0) { filledOrders.insert(q.front().id); lookup.erase(q.front().id); q.pop_front(); }
                 }
                 if (q.empty()) asks.erase(it);
             }
@@ -90,7 +92,7 @@ struct Book {
                 while (remaining > 0 && !q.empty()) {
                     double m = std::min(remaining, q.front().qty);
                     filled += m; lastPx = it->first; remaining -= m; q.front().qty -= m;
-                    if (q.front().qty <= 0) { lookup.erase(q.front().id); q.pop_front(); }
+                    if (q.front().qty <= 0) { filledOrders.insert(q.front().id); lookup.erase(q.front().id); q.pop_front(); }
                 }
                 if (q.empty()) bids.erase(it);
             }
@@ -108,8 +110,10 @@ struct Book {
             status = "PARTIAL";
         else if (remaining > 0)
             status = "PARTIAL";
-        else
+        else {
             status = "FILLED";
+            filledOrders.insert(id);
+        }
 
         std::ostringstream os;
         os << "{\"order_id\":\"" << id << "\",\"status\":\"" << status
@@ -123,8 +127,11 @@ struct Book {
         std::lock_guard<std::mutex> lk(mu);
         std::string id = jsonStr(body, "order_id");
         auto it = lookup.find(id);
-        if (it == lookup.end())
+        if (it == lookup.end()) {
+            if (filledOrders.find(id) != filledOrders.end())
+                return "{\"order_id\":\"" + id + "\",\"status\":\"ALREADY_FILLED\"}";
             return "{\"order_id\":\"" + id + "\",\"status\":\"NOT_FOUND\"}";
+        }
         double px = it->second.second;
         if (it->second.first) {
             auto lvl = bids.find(px);
@@ -149,7 +156,7 @@ struct Book {
 
     void reset() {
         std::lock_guard<std::mutex> lk(mu);
-        bids.clear(); asks.clear(); lookup.clear();
+        bids.clear(); asks.clear(); lookup.clear(); filledOrders.clear();
     }
 };
 

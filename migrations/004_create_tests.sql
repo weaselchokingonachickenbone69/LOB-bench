@@ -20,3 +20,6 @@ CREATE TABLE IF NOT EXISTS tests (
 CREATE INDEX IF NOT EXISTS idx_tests_contestant ON tests (contestant_id);
 CREATE INDEX IF NOT EXISTS idx_tests_status ON tests (status);
 CREATE INDEX IF NOT EXISTS idx_tests_heartbeat ON tests (status, last_heartbeat_at);
+CREATE UNIQUE INDEX IF NOT EXISTS uq_tests_one_active_per_contestant
+    ON tests (contestant_id)
+    WHERE status IN ('pending', 'running', 'stopping');

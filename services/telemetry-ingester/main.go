@@ -29,6 +29,9 @@ func main() {
 
 func run() error {
 	cfg := loadConfig()
+	if err := cfg.validate(); err != nil {
+		return err
+	}
 	logger := initLogger(cfg)
 	slog.SetDefault(logger)
 	logger.Info("telemetry-ingester starting", "batch_size", cfg.BatchSize)

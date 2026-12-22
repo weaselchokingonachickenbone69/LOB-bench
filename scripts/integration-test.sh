@@ -8,7 +8,7 @@ API_KEY=${API_KEY:-key-alice-0001}
 fail() {
   echo "$1"
   if command -v docker >/dev/null 2>&1; then
-    for svc in submission-api build-worker orchestrator bot-fleet telemetry-ingester leaderboard-api; do
+    for svc in control-plane build-worker bot-fleet telemetry-ingester; do
       echo "===== logs: $svc ====="
       docker compose logs --no-color "$svc" 2>/dev/null | tail -30
     done

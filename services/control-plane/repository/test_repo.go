@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/lob-bench/control-plane/apierrors"
@@ -18,11 +19,12 @@ type TestRepository interface {
 	GetByID(ctx context.Context, id string) (*Test, error)
 	GetActiveByContestantID(ctx context.Context, contestantID string) (*Test, error)
 	CASStatus(ctx context.Context, testID, from, to, instanceID string) (bool, error)
+	CASStatusFrom(ctx context.Context, testID string, from []string, to, instanceID string) (bool, error)
 	SetFailureReason(ctx context.Context, testID, reason string) error
 	MarkEnded(ctx context.Context, testID string, score float64) error
 	Heartbeat(ctx context.Context, testID, instanceID string) (bool, error)
 	FindOrphans(ctx context.Context, staleSeconds int) ([]*Test, error)
-	ClaimRecovery(ctx context.Context, testID, instanceID string) error
+	ClaimRecovery(ctx context.Context, testID, instanceID string) (bool, error)
 	GetContestantName(ctx context.Context, contestantID string) string
 }
 
@@ -42,6 +44,10 @@ func (r *PostgresTestRepository) Create(ctx context.Context, t *Test) error {
 		VALUES ($1, $2, $3, $4, $5, $6, $7)`
 	_, err := r.pool.Exec(ctx, q, t.ID, t.SubmissionID, t.ContestantID, t.Status, t.DurationSeconds, t.TargetIP, t.TargetPort)
 	if err != nil {
+		var pgErr *pgconn.PgError
+		if errors.As(err, &pgErr) && pgErr.Code == "23505" {
+			return &apierrors.ErrConflict{Message: "test already running"}
+		}
 		return fmt.Errorf("testRepo.Create: %w", err)
 	}
 	return nil
@@ -112,6 +118,19 @@ func (r *PostgresTestRepository) CASStatus(ctx context.Context, testID, from, to
 	return tag.RowsAffected() == 1, nil
 }
 
+// CASStatusFrom transitions a test to `to` if its current status is any value in `from`.
+func (r *PostgresTestRepository) CASStatusFrom(ctx context.Context, testID string, from []string, to, instanceID string) (bool, error) {
+	const q = `
+		UPDATE tests
+		SET status = $3, updated_at = NOW(), orchestrator_instance_id = $4
+		WHERE id = $1 AND status = ANY($2)`
+	tag, err := r.pool.Exec(ctx, q, testID, from, to, instanceID)
+	if err != nil {
+		return false, fmt.Errorf("testRepo.CASStatusFrom: %w", err)
+	}
+	return tag.RowsAffected() == 1, nil
+}
+
 func (r *PostgresTestRepository) SetFailureReason(ctx context.Context, testID, reason string) error {
 	_, err := r.pool.Exec(ctx, `UPDATE tests SET failure_reason = $2, ended_at = NOW() WHERE id = $1`, testID, reason)
 	return err
@@ -151,11 +170,16 @@ func (r *PostgresTestRepository) FindOrphans(ctx context.Context, staleSeconds i
 	return pgx.CollectRows(rows, pgx.RowToAddrOfStructByName[Test])
 }
 
-func (r *PostgresTestRepository) ClaimRecovery(ctx context.Context, testID, instanceID string) error {
-	_, err := r.pool.Exec(ctx,
-		`UPDATE tests SET orchestrator_instance_id = $2, last_heartbeat_at = NOW() WHERE id = $1`,
+func (r *PostgresTestRepository) ClaimRecovery(ctx context.Context, testID, instanceID string) (bool, error) {
+	tag, err := r.pool.Exec(ctx,
+		`UPDATE tests
+		 SET orchestrator_instance_id = $2, last_heartbeat_at = NOW()
+		 WHERE id = $1 AND status IN ('running', 'stopping')`,
 		testID, instanceID)
-	return err
+	if err != nil {
+		return false, err
+	}
+	return tag.RowsAffected() == 1, nil
 }
 
 func (r *PostgresTestRepository) GetContestantName(ctx context.Context, contestantID string) string {

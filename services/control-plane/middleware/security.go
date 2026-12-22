@@ -1,6 +1,7 @@
 package middleware
 
 import (
+	"net"
 	"net/http"
 	"strconv"
 	"time"
@@ -45,9 +46,9 @@ func RateLimit(rdb *redis.Client, limit int) func(http.Handler) http.Handler {
 				next.ServeHTTP(w, r)
 				return
 			}
-			ip := r.RemoteAddr
-			if xff := r.Header.Get("X-Forwarded-For"); xff != "" {
-				ip = xff
+			ip, _, err := net.SplitHostPort(r.RemoteAddr)
+			if err != nil {
+				ip = r.RemoteAddr
 			}
 			bucket := time.Now().Unix() / 60
 			key := "ratelimit:" + r.URL.Path + ":" + ip + ":" + strconv.FormatInt(bucket, 10)

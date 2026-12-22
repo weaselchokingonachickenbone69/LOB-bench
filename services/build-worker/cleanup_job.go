@@ -49,15 +49,17 @@ func (m *ContainerManager) cleanupOrphans(ctx context.Context) {
 	if m.pool != nil {
 		rows, qErr := m.pool.Query(ctx,
 			`SELECT container_id FROM submissions WHERE status='ready' AND container_id IS NOT NULL`)
-		if qErr == nil {
-			for rows.Next() {
-				var cid string
-				if rows.Scan(&cid) == nil && cid != "" {
-					dbTracked[cid] = true
-				}
-			}
-			rows.Close()
+		if qErr != nil {
+			m.logger.Error("cleanup db query failed; aborting orphan sweep", "error", qErr)
+			return
 		}
+		for rows.Next() {
+			var cid string
+			if rows.Scan(&cid) == nil && cid != "" {
+				dbTracked[cid] = true
+			}
+		}
+		rows.Close()
 	}
 
 	cleaned := 0

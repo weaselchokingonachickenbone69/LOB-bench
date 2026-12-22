@@ -90,11 +90,12 @@ type TestStore interface {
 	GetByID(ctx context.Context, id string) (*repository.Test, error)
 	GetActiveByContestantID(ctx context.Context, contestantID string) (*repository.Test, error)
 	CASStatus(ctx context.Context, testID, from, to, instanceID string) (bool, error)
+	CASStatusFrom(ctx context.Context, testID string, from []string, to, instanceID string) (bool, error)
 	SetFailureReason(ctx context.Context, testID, reason string) error
 	MarkEnded(ctx context.Context, testID string, score float64) error
 	Heartbeat(ctx context.Context, testID, instanceID string) (bool, error)
 	FindOrphans(ctx context.Context, staleSeconds int) ([]*repository.Test, error)
-	ClaimRecovery(ctx context.Context, testID, instanceID string) error
+	ClaimRecovery(ctx context.Context, testID, instanceID string) (bool, error)
 	GetContestantName(ctx context.Context, contestantID string) string
 }
 
@@ -245,7 +246,7 @@ func (sm *TestStateMachine) StopTest(ctx context.Context, testID, reason string)
 		}
 	}
 
-	if err := sm.publishStop(ctx, testID, reason); err != nil {
+	if err := sm.publishStop(ctx, testID, contestantID, reason); err != nil {
 		sm.logger.Warn("failed to publish STOP_TEST", "test_id", testID, "error", err)
 	}
 
@@ -279,10 +280,10 @@ func (sm *TestStateMachine) StopTest(ctx context.Context, testID, reason string)
 	return nil
 }
 
-// FailTest transitions running -> failed, records the failure reason, marks
-// Redis test_status=failed, and notifies bot-fleet via STOP_TEST.
+// FailTest transitions running|stopping -> failed, records the failure reason,
+// marks Redis test_status=failed, and notifies bot-fleet via STOP_TEST.
 func (sm *TestStateMachine) FailTest(ctx context.Context, testID, reason string) error {
-	ok, err := sm.repo.CASStatus(ctx, testID, "running", "failed", sm.cfg.InstanceID)
+	ok, err := sm.repo.CASStatusFrom(ctx, testID, []string{"running", "stopping"}, "failed", sm.cfg.InstanceID)
 	if err != nil {
 		return err
 	}
@@ -317,7 +318,7 @@ func (sm *TestStateMachine) FailTest(ctx context.Context, testID, reason string)
 
 	testsFailed.Inc()
 	sm.logger.Info("test failed", "test_id", testID, "reason", reason)
-	return sm.publishStop(ctx, testID, reason)
+	return sm.publishStop(ctx, testID, contestantID, reason)
 }
 
 func (sm *TestStateMachine) resetContestantRedisMetrics(ctx context.Context, contestantID string) {
@@ -363,7 +364,7 @@ func (sm *TestStateMachine) publishDispatch(ctx context.Context, req StartTestRe
 	return sm.producer.Produce(ctx, sm.cfg.TestCommandsTopic, []byte(req.ContestantID), b)
 }
 
-func (sm *TestStateMachine) publishStop(ctx context.Context, testID, reason string) error {
+func (sm *TestStateMachine) publishStop(ctx context.Context, testID, contestantID, reason string) error {
 	if sm.producer == nil {
 		return nil
 	}
@@ -376,5 +377,9 @@ func (sm *TestStateMachine) publishStop(ctx context.Context, testID, reason stri
 	if err != nil {
 		return err
 	}
-	return sm.producer.Produce(ctx, sm.cfg.TestCommandsTopic, []byte(testID), b)
+	key := contestantID
+	if key == "" {
+		key = testID
+	}
+	return sm.producer.Produce(ctx, sm.cfg.TestCommandsTopic, []byte(key), b)
 }

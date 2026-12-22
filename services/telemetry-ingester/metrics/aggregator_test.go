@@ -68,7 +68,7 @@ func TestTimedOutExcludedFromCorrectness(t *testing.T) {
 func TestTPSCounter_Counts(t *testing.T) {
 	c := NewTPSCounter()
 	for i := 0; i < 1000; i++ {
-		c.Record("c1")
+		c.RecordAt("c1", 100)
 	}
 	if peak := c.GetPeakTPS("c1"); peak < 1 {
 		t.Fatalf("expected peak >= 1, got %v", peak)
@@ -110,5 +110,9 @@ func TestRegistry_ResetsPerTestID(t *testing.T) {
 	}
 	if s := a2.GetSnapshot(); s.TotalOrders != 0 {
 		t.Fatalf("expected fresh 0 orders for test-2, got %d", s.TotalOrders)
+	}
+	// Trailing packet from superseded test-1 must be ignored and not reset test-2.
+	if trailing := r.GetForTest("c1", "test-1"); trailing != nil {
+		t.Fatal("expected nil for superseded test-1")
 	}
 }

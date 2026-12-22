@@ -2,7 +2,7 @@ import ws from 'k6/ws';
 import { check } from 'k6';
 
 export const options = { vus: Number(__ENV.VUS || 100), duration: '60s' };
-const URL = __ENV.WS_URL || 'ws://localhost:8084/ws';
+const URL = __ENV.WS_URL || 'ws://localhost:8080/ws';
 
 export default function () {
   const res = ws.connect(URL, {}, function (socket) {

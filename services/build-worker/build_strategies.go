@@ -2,13 +2,14 @@ package main
 
 import (
 	"archive/tar"
+	"bufio"
 	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
-	"strings"
 
 	"github.com/docker/docker/api/types"
 	"github.com/docker/docker/client"
@@ -106,15 +107,56 @@ func buildContainer(ctx context.Context, cli *client.Client, submissionID, langu
 	}
 	defer resp.Body.Close()
 
-	var logBuf bytes.Buffer
-	if _, err := io.Copy(&logBuf, io.LimitReader(resp.Body, 1<<20)); err != nil {
-		return "", logBuf.String(), fmt.Errorf("read build logs: %w", err)
-	}
-	logs := logBuf.String()
-	if strings.Contains(logs, `"errorDetail"`) || strings.Contains(logs, `"error":`) {
-		return "", logs, fmt.Errorf("build failed; see logs")
+	logs, buildErr := parseDockerBuildStream(io.LimitReader(resp.Body, 4<<20))
+	if buildErr != nil {
+		return "", logs, buildErr
 	}
 	return imageName, logs, nil
+}
+
+type dockerBuildEvent struct {
+	Stream      string `json:"stream"`
+	Error       string `json:"error"`
+	ErrorDetail *struct {
+		Message string `json:"message"`
+	} `json:"errorDetail"`
+}
+
+func parseDockerBuildStream(r io.Reader) (string, error) {
+	var logBuf bytes.Buffer
+	var firstErr error
+	scanner := bufio.NewScanner(r)
+	scanner.Buffer(make([]byte, 0, 64*1024), 2*1024*1024)
+	for scanner.Scan() {
+		line := scanner.Bytes()
+		if len(bytes.TrimSpace(line)) == 0 {
+			continue
+		}
+		var ev dockerBuildEvent
+		if err := json.Unmarshal(line, &ev); err != nil {
+			logBuf.Write(line)
+			logBuf.WriteByte('\n')
+			continue
+		}
+		if ev.Stream != "" {
+			logBuf.WriteString(ev.Stream)
+		}
+		if ev.Error != "" {
+			logBuf.WriteString(ev.Error)
+			logBuf.WriteByte('\n')
+		}
+		if firstErr == nil && (ev.Error != "" || ev.ErrorDetail != nil) {
+			msg := ev.Error
+			if msg == "" && ev.ErrorDetail != nil {
+				msg = ev.ErrorDetail.Message
+			}
+			firstErr = fmt.Errorf("build failed: %s", msg)
+		}
+	}
+	if err := scanner.Err(); err != nil && firstErr == nil {
+		return logBuf.String(), fmt.Errorf("read build logs: %w", err)
+	}
+	return logBuf.String(), firstErr
 }
 
 // tarBuildContext walks srcDir into a tar stream and injects the Dockerfile.

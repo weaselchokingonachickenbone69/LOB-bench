@@ -19,17 +19,18 @@ const (
 
 // CircuitBreaker guards one target endpoint.
 type CircuitBreaker struct {
-	mu             sync.Mutex
-	state          State
-	windowStart    time.Time
-	total          int
-	failures       int
-	openedAt       time.Time
-	halfOpenOK     int
-	minTraffic     int
-	failureRate    float64
-	openCooldown   time.Duration
-	halfOpenNeeded int
+	mu              sync.Mutex
+	state           State
+	windowStart     time.Time
+	total           int
+	failures        int
+	openedAt        time.Time
+	halfOpenOK      int
+	halfOpenProbing bool
+	minTraffic      int
+	failureRate     float64
+	openCooldown    time.Duration
+	halfOpenNeeded  int
 }
 
 // NewCircuitBreaker constructs a breaker with sensible defaults.
@@ -44,7 +45,8 @@ func NewCircuitBreaker() *CircuitBreaker {
 	}
 }
 
-// Allow reports whether a request may proceed.
+// Allow reports whether a request may proceed. Only one probe request is
+// admitted at a time in HalfOpen state to prevent a thundering herd.
 func (cb *CircuitBreaker) Allow() bool {
 	cb.mu.Lock()
 	defer cb.mu.Unlock()
@@ -53,9 +55,16 @@ func (cb *CircuitBreaker) Allow() bool {
 		if time.Since(cb.openedAt) >= cb.openCooldown {
 			cb.state = HalfOpen
 			cb.halfOpenOK = 0
+			cb.halfOpenProbing = true
 			return true
 		}
 		return false
+	case HalfOpen:
+		if cb.halfOpenProbing {
+			return false
+		}
+		cb.halfOpenProbing = true
+		return true
 	default:
 		return true
 	}
@@ -75,6 +84,7 @@ func (cb *CircuitBreaker) Record(success bool) {
 
 	switch cb.state {
 	case HalfOpen:
+		cb.halfOpenProbing = false
 		if success {
 			cb.halfOpenOK++
 			if cb.halfOpenOK >= cb.halfOpenNeeded {
@@ -97,6 +107,7 @@ func (cb *CircuitBreaker) Record(success bool) {
 
 func (cb *CircuitBreaker) trip() {
 	cb.state = Open
+	cb.halfOpenProbing = false
 	cb.openedAt = time.Now()
 }
 

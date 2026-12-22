@@ -46,7 +46,7 @@ func loadConfig() Config {
 		MaxConcurrentBuild: maxConc,
 		ContestantNetwork:  getEnv("CONTESTANT_NETWORK", "lob-bench-contestant-isolated"),
 		SandboxMemoryMB:    memMB,
-		SandboxCPUCores:    getEnv("SANDBOX_CPU_CORES", "2,3"),
+		SandboxCPUCores:    getEnv("SANDBOX_CPU_CORES", ""),
 		SeccompProfile:     getEnv("SECCOMP_PROFILE", ""),
 		AppArmorProfile:    getEnv("APPARMOR_PROFILE", ""),
 		StrictSandbox:      getEnv("SANDBOX_STRICT", "false") == "true",

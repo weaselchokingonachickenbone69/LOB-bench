@@ -28,7 +28,7 @@ services:
       KAFKA_HEAP_OPTS: "-Xmx256M -Xms256M"
       CLUSTER_ID: "MkU3OEVBNTcwNTJENDM2Qg"
     healthcheck:
-      test: ["CMD", "kafka-topics.sh", "--bootstrap-server", "localhost:9092", "--list"]
+      test: ["CMD", "/bin/kafka-topics", "--bootstrap-server", "localhost:9092", "--list"]
       interval: 10s
       timeout: 10s
       retries: 10
@@ -49,15 +49,15 @@ services:
     command: >
       /bin/bash -c "
         echo 'Waiting for Kafka to be ready...'
-        kafka-topics.sh --bootstrap-server kafka:9092 --list
+        /bin/kafka-topics --bootstrap-server kafka:9092 --list
 
         echo 'Creating topics...'
-        kafka-topics.sh --bootstrap-server kafka:9092 --create --if-not-exists --topic build-jobs --partitions 4 --replication-factor 1
-        kafka-topics.sh --bootstrap-server kafka:9092 --create --if-not-exists --topic test-commands --partitions 4 --replication-factor 1
-        kafka-topics.sh --bootstrap-server kafka:9092 --create --if-not-exists --topic bot-telemetry --partitions 16 --replication-factor 1
+        /bin/kafka-topics --bootstrap-server kafka:9092 --create --if-not-exists --topic build-jobs --partitions 4 --replication-factor 1
+        /bin/kafka-topics --bootstrap-server kafka:9092 --create --if-not-exists --topic test-commands --partitions 4 --replication-factor 1
+        /bin/kafka-topics --bootstrap-server kafka:9092 --create --if-not-exists --topic bot-telemetry --partitions 16 --replication-factor 1
 
         echo 'All topics created.'
-        kafka-topics.sh --bootstrap-server kafka:9092 --list
+        /bin/kafka-topics --bootstrap-server kafka:9092 --list
       "
     networks:
       - lob-bench-net

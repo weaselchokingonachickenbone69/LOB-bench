@@ -2,9 +2,8 @@ package bots
 
 import (
 	"context"
-	"crypto/rand"
-	"encoding/hex"
-	"math/big"
+	"math/rand/v2"
+	"strconv"
 	"sync/atomic"
 	"time"
 
@@ -12,6 +11,8 @@ import (
 	"github.com/trade-eval/bot-fleet/metrics"
 	"github.com/trade-eval/bot-fleet/telemetry"
 )
+
+var orderSeq atomic.Uint64
 
 // Test phases. The correctness phase drives the contestant with a single
 // serialized order stream so the true processing order is known and the
@@ -51,9 +52,7 @@ func RunBot(ctx context.Context, botID, persona string, d Deps) {
 }
 
 func generateOrderID() string {
-	var b [4]byte
-	_, _ = rand.Read(b[:])
-	return "ord_" + hex.EncodeToString(b[:])
+	return "ord_" + strconv.FormatUint(orderSeq.Add(1), 16)
 }
 
 // jitter returns base ± pct% random jitter.
@@ -62,14 +61,11 @@ func jitter(base time.Duration, pct float64) time.Duration {
 	if maxDelta <= 0 {
 		return base
 	}
-	n, _ := rand.Int(rand.Reader, big.NewInt(2*maxDelta))
-	return base + time.Duration(n.Int64()-maxDelta)
+	return base + time.Duration(rand.Int64N(2*maxDelta)-maxDelta)
 }
 
 func randFloat(min, max float64) float64 {
-	n, _ := rand.Int(rand.Reader, big.NewInt(1_000_000))
-	frac := float64(n.Int64()) / 1_000_000.0
-	return min + frac*(max-min)
+	return min + rand.Float64()*(max-min)
 }
 
 // nextSeq returns the next monotonic sequence number. Callers must take the

@@ -12,7 +12,7 @@ import (
 func TestCircuitBreaker_OpensOnHighFailureRate(t *testing.T) {
 	srv := NewControllableMockServer(0, 1.0) // always error
 	defer srv.Kill()
-	c := client.New(srv.URL(), bots.SharedTransport(), 2*time.Second)
+	c := client.New(srv.URL(), bots.SharedTransport(0), 2*time.Second)
 	cb := client.NewCircuitBreaker()
 
 	ctx := context.Background()
@@ -31,7 +31,7 @@ func TestCircuitBreaker_OpensOnHighFailureRate(t *testing.T) {
 func TestMockServer_HealthyFillsSucceed(t *testing.T) {
 	srv := NewControllableMockServer(0, 0)
 	defer srv.Kill()
-	c := client.New(srv.URL(), bots.SharedTransport(), 2*time.Second)
+	c := client.New(srv.URL(), bots.SharedTransport(0), 2*time.Second)
 	resp, _, err := c.SubmitOrder(context.Background(), client.OrderRequest{OrderID: "y", Type: "MARKET_BUY", Quantity: 1})
 	if err != nil || resp.Status != "FILLED" {
 		t.Fatalf("expected FILLED, got %+v err=%v", resp, err)
@@ -44,7 +44,7 @@ func TestMockServer_HealthyFillsSucceed(t *testing.T) {
 func TestSlowServer_TimeoutRecorded(t *testing.T) {
 	srv := NewControllableMockServer(200*time.Millisecond, 0)
 	defer srv.Kill()
-	c := client.New(srv.URL(), bots.SharedTransport(), 50*time.Millisecond) // tighter than delay
+	c := client.New(srv.URL(), bots.SharedTransport(0), 50*time.Millisecond) // tighter than delay
 	_, _, err := c.SubmitOrder(context.Background(), client.OrderRequest{OrderID: "z", Type: "MARKET_BUY", Quantity: 1})
 	if err != client.ErrTimedOut {
 		t.Fatalf("expected timeout, got %v", err)

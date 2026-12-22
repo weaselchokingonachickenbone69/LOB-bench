@@ -63,7 +63,7 @@ func NewTestRunner(ev DispatchTestEvent, producer *telemetry.Producer, m *metric
 		producer:     producer,
 		metrics:      m,
 		logger:       logger,
-		transport:    client.New(url, bots.SharedTransport(), timeout),
+		transport:    client.New(url, bots.SharedTransport(ev.BotCount), timeout),
 		breaker:      client.NewCircuitBreaker(),
 	}
 }

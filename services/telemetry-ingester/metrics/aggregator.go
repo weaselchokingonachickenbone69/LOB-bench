@@ -13,6 +13,7 @@ import (
 // Snapshot is a point-in-time view of a contestant's metrics.
 type Snapshot struct {
 	ContestantID      string
+	TestID            string
 	P50LatencyUs      int64
 	P90LatencyUs      int64
 	P99LatencyUs      int64
@@ -60,6 +61,19 @@ func NewAggregator(contestantID string, tps *TPSCounter) *Aggregator {
 	}
 }
 
+// TestID returns the test identifier bound to this aggregator.
+func (a *Aggregator) TestID() string { return a.testID }
+
+// Hydrate restores persisted correctness counters after a telemetry-ingester
+// restart so post-crash load-phase events preserve the pre-crash correctness rate.
+func (a *Aggregator) Hydrate(correctOrders, correctnessTotal, hardViolations int64) {
+	if correctnessTotal > a.correctnessTotal.Load() {
+		a.correctnessTotal.Store(correctnessTotal)
+		a.correctOrders.Store(correctOrders)
+		a.hardViolations.Store(hardViolations)
+	}
+}
+
 // Advance rotates the latency window (call once per second).
 func (a *Aggregator) Advance() { a.hist.Advance() }
 
@@ -92,7 +106,7 @@ func (a *Aggregator) ProcessEvent(e model.TelemetryEvent, v model.ValidationResu
 	}
 
 	a.totalOrders.Add(1)
-	a.tps.Record(e.ContestantID)
+	a.tps.RecordAt(e.ContestantID, evNs/1e9)
 	a.hist.Record(e.LatencyUs)
 	// Also record into the cumulative histogram so percentiles survive the
 	// 30-second sliding window expiry (important when the Kafka backlog drains
@@ -172,6 +186,7 @@ func (a *Aggregator) GetSnapshot() Snapshot {
 
 	return Snapshot{
 		ContestantID:      a.contestantID,
+		TestID:            a.testID,
 		P50LatencyUs:      p50,
 		P90LatencyUs:      p90,
 		P99LatencyUs:      p99,
@@ -186,16 +201,22 @@ func (a *Aggregator) GetSnapshot() Snapshot {
 	}
 }
 
-// Registry holds per-contestant aggregators.
+// Registry holds per-contestant aggregators and remembers superseded test IDs
+// so trailing packets from an earlier test never wipe a newer test's counters.
 type Registry struct {
-	mu   sync.RWMutex
-	tps  *TPSCounter
-	aggs map[string]*Aggregator
+	mu        sync.RWMutex
+	tps       *TPSCounter
+	aggs      map[string]*Aggregator
+	seenTests map[string]map[string]bool // contestant -> ended test IDs
 }
 
 // NewRegistry constructs the registry.
 func NewRegistry() *Registry {
-	return &Registry{tps: NewTPSCounter(), aggs: make(map[string]*Aggregator)}
+	return &Registry{
+		tps:       NewTPSCounter(),
+		aggs:      make(map[string]*Aggregator),
+		seenTests: make(map[string]map[string]bool),
+	}
 }
 
 // Get returns (creating if needed) the aggregator for a contestant.
@@ -203,12 +224,17 @@ func (r *Registry) Get(contestantID string) *Aggregator {
 	return r.GetForTest(contestantID, "")
 }
 
-// GetForTest returns the aggregator for (contestantID, testID), resetting state
-// whenever a contestant begins a new testID so consecutive runs stay isolated.
+// GetForTest returns the active aggregator for (contestantID, testID).
+// If testID was already superseded by a newer test for the same contestant,
+// it returns nil so trailing events are safely ignored.
 func (r *Registry) GetForTest(contestantID, testID string) *Aggregator {
 	r.mu.RLock()
 	a := r.aggs[contestantID]
+	ended := testID != "" && r.seenTests[contestantID][testID]
 	r.mu.RUnlock()
+	if ended {
+		return nil
+	}
 	if a != nil && (testID == "" || a.testID == "" || a.testID == testID) {
 		if testID != "" && a.testID == "" {
 			r.mu.Lock()
@@ -221,8 +247,17 @@ func (r *Registry) GetForTest(contestantID, testID string) *Aggregator {
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	if testID != "" && r.seenTests[contestantID][testID] {
+		return nil
+	}
 	a = r.aggs[contestantID]
 	if a == nil || (testID != "" && a.testID != "" && a.testID != testID) {
+		if a != nil && a.testID != "" {
+			if r.seenTests[contestantID] == nil {
+				r.seenTests[contestantID] = make(map[string]bool)
+			}
+			r.seenTests[contestantID][a.testID] = true
+		}
 		if testID != "" {
 			r.tps.Reset(contestantID)
 		}

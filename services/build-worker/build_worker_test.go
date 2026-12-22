@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/segmentio/kafka-go"
 )
 
 func TestDockerfileFor_AllLanguages(t *testing.T) {
@@ -165,5 +167,39 @@ func TestParseMemLimitMB(t *testing.T) {
 		if got := parseMemLimitMB(in); got != want {
 			t.Errorf("parseMemLimitMB(%q) = %d, want %d", in, got, want)
 		}
+	}
+}
+
+func TestParseDockerBuildStream(t *testing.T) {
+	okStream := `{"stream":"Step 1/2 : FROM alpine\n"}
+{"stream":"note: compiler prints \"error\": as literal text\n"}
+`
+	if _, err := parseDockerBuildStream(strings.NewReader(okStream)); err != nil {
+		t.Fatalf("unexpected error on stream containing literal error text: %v", err)
+	}
+
+	failStream := `{"stream":"Step 1/2 : RUN g++ main.cpp\n"}
+{"error":"compile failed","errorDetail":{"message":"compile failed"}}
+`
+	if _, err := parseDockerBuildStream(strings.NewReader(failStream)); err == nil {
+		t.Fatal("expected error when docker event carries error/errorDetail")
+	}
+}
+
+func TestOffsetTracker_CommitsContiguously(t *testing.T) {
+	ot := newOffsetTracker()
+	m0 := ot.Track(kafka.Message{Topic: "build-jobs", Partition: 0, Offset: 0})
+	m1 := ot.Track(kafka.Message{Topic: "build-jobs", Partition: 0, Offset: 1})
+	m2 := ot.Track(kafka.Message{Topic: "build-jobs", Partition: 0, Offset: 2})
+
+	if _, ok := ot.Complete(m1); ok {
+		t.Fatal("offset 1 must not commit before offset 0 completes")
+	}
+	if _, ok := ot.Complete(m2); ok {
+		t.Fatal("offset 2 must not commit before offset 0 completes")
+	}
+	cm, ok := ot.Complete(m0)
+	if !ok || cm.Offset != 2 {
+		t.Fatalf("expected contiguous advance to offset 2, got ok=%v offset=%d", ok, cm.Offset)
 	}
 }

@@ -100,6 +100,11 @@ func (h *Handlers) CreateTest(w http.ResponseWriter, r *http.Request) {
 		TargetPort:      sub.ContainerPort,
 	}
 	if err := h.d.Tests.Create(r.Context(), test); err != nil {
+		var conflict *apierrors.ErrConflict
+		if errors.As(err, &conflict) {
+			apierrors.WriteError(w, err)
+			return
+		}
 		apierrors.WriteJSON(w, http.StatusInternalServerError, map[string]string{"error": "could not create test"})
 		return
 	}

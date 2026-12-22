@@ -7,6 +7,12 @@
         "SCMP_ARCH_X86",
         "SCMP_ARCH_X32"
       ]
+    },
+    {
+      "architecture": "SCMP_ARCH_AARCH64",
+      "subArchitectures": [
+        "SCMP_ARCH_ARM"
+      ]
     }
   ],
   "syscalls": [
@@ -110,6 +116,8 @@
         "epoll_create",
         "epoll_ctl",
         "epoll_wait",
+        "epoll_pwait",
+        "epoll_pwait2",
         "set_tid_address",
         "restart_syscall",
         "clock_gettime",

@@ -37,10 +37,10 @@ func TestReorderBufferSortsBySequence(t *testing.T) {
 }
 
 // TestReorderBufferCommitsAfterFlush asserts commitFn runs after flushFn, and is
-// passed exactly the messages in the flushed batch.
+// passed the highest offset per (topic, partition) in the flushed batch.
 func TestReorderBufferCommitsAfterFlush(t *testing.T) {
 	order := []string{}
-	var committed []int64
+	committed := map[int]int64{}
 	rb := NewReorderBuffer(time.Hour, func(evs []model.TelemetryEvent) error {
 		order = append(order, "flush")
 		return nil
@@ -48,18 +48,20 @@ func TestReorderBufferCommitsAfterFlush(t *testing.T) {
 	rb.SetCommitFn(func(msgs []kafka.Message) {
 		order = append(order, "commit")
 		for _, m := range msgs {
-			committed = append(committed, m.Offset)
+			committed[m.Partition] = m.Offset
 		}
 	})
-	rb.Add(model.TelemetryEvent{SequenceNumber: 1}, kafka.Message{Offset: 10})
-	rb.Add(model.TelemetryEvent{SequenceNumber: 2}, kafka.Message{Offset: 11})
+	// Out-of-sequence offsets on partition 0 and an offset on partition 1.
+	rb.Add(model.TelemetryEvent{SequenceNumber: 2}, kafka.Message{Topic: "t", Partition: 0, Offset: 10})
+	rb.Add(model.TelemetryEvent{SequenceNumber: 1}, kafka.Message{Topic: "t", Partition: 0, Offset: 11})
+	rb.Add(model.TelemetryEvent{SequenceNumber: 3}, kafka.Message{Topic: "t", Partition: 1, Offset: 7})
 	rb.flush()
 
 	if len(order) != 2 || order[0] != "flush" || order[1] != "commit" {
 		t.Fatalf("commit must follow flush, got %v", order)
 	}
-	if len(committed) != 2 || committed[0] != 10 || committed[1] != 11 {
-		t.Fatalf("want offsets [10 11], got %v", committed)
+	if len(committed) != 2 || committed[0] != 11 || committed[1] != 7 {
+		t.Fatalf("want high-water-mark offsets {0:11, 1:7}, got %v", committed)
 	}
 }
 
@@ -75,13 +77,36 @@ func TestReorderBufferEmptyFlushNoCommit(t *testing.T) {
 	}
 }
 
-// TestReorderBufferErrorSkipsCommit asserts a persistence error stops commitFn
-// from running so Kafka offsets never advance past failed Timescale writes.
-func TestReorderBufferErrorSkipsCommit(t *testing.T) {
+// TestReorderBufferErrorRetriesThenCommits asserts transient persistence errors
+// are retried with backoff until success before committing offsets.
+func TestReorderBufferErrorRetriesThenCommits(t *testing.T) {
+	attempts := 0
 	committed := false
+	rb := NewReorderBuffer(time.Hour, func([]model.TelemetryEvent) error {
+		attempts++
+		if attempts < 2 {
+			return errors.New("transient timescale error")
+		}
+		return nil
+	})
+	rb.SetCommitFn(func([]kafka.Message) { committed = true })
+	rb.Add(model.TelemetryEvent{SequenceNumber: 1}, kafka.Message{Offset: 42})
+	rb.flush()
+	if attempts != 2 || !committed {
+		t.Fatalf("want 2 attempts and commit, got attempts=%d committed=%v", attempts, committed)
+	}
+}
+
+// TestReorderBufferErrorSkipsCommitOnStop asserts a persistence error stops
+// commitFn from running when shutdown closes stop.
+func TestReorderBufferErrorSkipsCommitOnStop(t *testing.T) {
+	committed := false
+	stop := make(chan struct{})
+	close(stop)
 	rb := NewReorderBuffer(time.Hour, func([]model.TelemetryEvent) error {
 		return errors.New("timescale write failed")
 	})
+	rb.SetStopCh(stop)
 	rb.SetCommitFn(func([]kafka.Message) { committed = true })
 	rb.Add(model.TelemetryEvent{SequenceNumber: 1}, kafka.Message{Offset: 42})
 	rb.flush()

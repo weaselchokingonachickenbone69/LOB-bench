@@ -63,10 +63,24 @@ func (m *memTestStore) GetActiveByContestantID(_ context.Context, contestantID s
 }
 
 func (m *memTestStore) CASStatus(_ context.Context, testID, from, to, instanceID string) (bool, error) {
+	return m.CASStatusFrom(context.Background(), testID, []string{from}, to, instanceID)
+}
+
+func (m *memTestStore) CASStatusFrom(_ context.Context, testID string, from []string, to, instanceID string) (bool, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	t, ok := m.tests[testID]
-	if !ok || t.Status != from {
+	if !ok {
+		return false, nil
+	}
+	matched := false
+	for _, f := range from {
+		if t.Status == f {
+			matched = true
+			break
+		}
+	}
+	if !matched {
 		return false, nil
 	}
 	t.Status = to
@@ -131,16 +145,18 @@ func (m *memTestStore) FindOrphans(_ context.Context, staleSeconds int) ([]*repo
 	return out, nil
 }
 
-func (m *memTestStore) ClaimRecovery(_ context.Context, testID, instanceID string) error {
+func (m *memTestStore) ClaimRecovery(_ context.Context, testID, instanceID string) (bool, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	m.claimedBy[testID] = instanceID
-	if t, ok := m.tests[testID]; ok {
-		t.OrchestratorInstanceID = &instanceID
-		now := time.Now()
-		t.LastHeartbeatAt = &now
+	t, ok := m.tests[testID]
+	if !ok || (t.Status != "running" && t.Status != "stopping") {
+		return false, nil
 	}
-	return nil
+	m.claimedBy[testID] = instanceID
+	t.OrchestratorInstanceID = &instanceID
+	now := time.Now()
+	t.LastHeartbeatAt = &now
+	return true, nil
 }
 
 func (m *memTestStore) GetContestantName(_ context.Context, contestantID string) string {
@@ -268,6 +284,9 @@ func TestStateMachine_StartAndStopLifecycle(t *testing.T) {
 	if prod.msgs[0].topic != "test-commands" || prod.msgs[1].topic != "test-commands" {
 		t.Fatalf("expected test-commands topic, got %v", prod.msgs)
 	}
+	if prod.msgs[0].key != "c_alice" || prod.msgs[1].key != "c_alice" {
+		t.Fatalf("expected DISPATCH_TEST and STOP_TEST keyed by contestantID c_alice, got %q and %q", prod.msgs[0].key, prod.msgs[1].key)
+	}
 }
 
 func TestStateMachine_DispatchFailureFailsTest(t *testing.T) {
@@ -334,6 +353,11 @@ func TestRecovery_ReRegistersHealthyAndStopsOrFailsStale(t *testing.T) {
 		DurationSeconds: 60, TargetIP: &ipDead, TargetPort: &port,
 		StartedAt: &recentStart, LastHeartbeatAt: &staleHB,
 	}
+	store.tests["t_stopping_dead"] = &repository.Test{
+		ID: "t_stopping_dead", ContestantID: "c4", Status: "stopping",
+		DurationSeconds: 60, TargetIP: &ipDead, TargetPort: &port,
+		StartedAt: &recentStart, LastHeartbeatAt: &staleHB,
+	}
 
 	rec.recoverOnce(context.Background())
 
@@ -350,6 +374,9 @@ func TestRecovery_ReRegistersHealthyAndStopsOrFailsStale(t *testing.T) {
 	}
 	if row, _ := store.GetByID(context.Background(), "t_dead"); row.Status != "failed" || row.FailureReason == nil {
 		t.Fatalf("expected t_dead failed, got %+v", row)
+	}
+	if row, _ := store.GetByID(context.Background(), "t_stopping_dead"); row.Status != "failed" || row.FailureReason == nil {
+		t.Fatalf("expected t_stopping_dead failed, got %+v", row)
 	}
 }
 

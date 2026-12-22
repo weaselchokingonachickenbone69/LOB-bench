@@ -229,3 +229,28 @@ func TestLoadPhaseBatchQuoteSeedingToleratesMicrosecondReorder(t *testing.T) {
 		t.Fatalf("expected reordered load fill at 55.06 to pass, got %+v", res[0])
 	}
 }
+
+func TestLoadPhaseSkipsFullBookMatchingAndIsolatesTestKeys(t *testing.T) {
+	v := NewCorrectnessValidator()
+	loadEvs := []model.TelemetryEvent{
+		{ContestantID: "c", TestID: "t1", Phase: model.PhaseLoad, OrderID: "a1", OrderType: "LIMIT_SELL", Price: 100, Quantity: 5, SequenceNumber: 1, ActualFill: model.Fill{Status: "PENDING"}},
+		{ContestantID: "c", TestID: "t1", Phase: model.PhaseLoad, OrderID: "b1", OrderType: "LIMIT_BUY", Price: 100, Quantity: 5, SequenceNumber: 2, ActualFill: model.Fill{Status: "FILLED", Price: 100, Quantity: 5}},
+		{ContestantID: "c", TestID: "t2", Phase: model.PhaseLoad, OrderID: "a2", OrderType: "LIMIT_SELL", Price: 200, Quantity: 5, SequenceNumber: 1, ActualFill: model.Fill{Status: "PENDING"}},
+	}
+	_ = v.ValidateBatch(loadEvs)
+
+	b1 := v.GetBook(BookKey{ContestantID: "c", TestID: "t1"})
+	b2 := v.GetBook(BookKey{ContestantID: "c", TestID: "t2"})
+	if b1 == nil || b2 == nil {
+		t.Fatal("expected separate books for t1 and t2")
+	}
+	if len(b1.orders) != 0 || len(b1.filled) != 0 {
+		t.Fatalf("PhaseLoad must skip ProcessOrder; got orders=%d filled=%d", len(b1.orders), len(b1.filled))
+	}
+	if !b1.PriceEverQuoted(100) || b1.PriceEverQuoted(200) {
+		t.Fatal("t1 facts leaked from t2")
+	}
+	if !b2.PriceEverQuoted(200) || b2.PriceEverQuoted(100) {
+		t.Fatal("t2 facts leaked from t1")
+	}
+}

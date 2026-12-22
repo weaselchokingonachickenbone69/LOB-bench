@@ -14,55 +14,71 @@ type tpsBucket struct {
 	count int64
 }
 
-// TPSCounter tracks orders-per-second per contestant using a ring of 60
-// one-second buckets.
+type tpsWindow struct {
+	buckets     [60]tpsBucket
+	maxEventSec int64
+	lastWallSec int64
+}
+
+// TPSCounter tracks event-time orders-per-second per contestant using a ring of
+// 60 one-second buckets. Bucketing by event timestamp prevents Kafka backlog
+// drain bursts from inflating measured TPS.
 type TPSCounter struct {
 	mu      sync.Mutex
-	windows map[string]*[60]tpsBucket
+	windows map[string]*tpsWindow
 	now     func() int64
 }
 
 // NewTPSCounter constructs the counter.
 func NewTPSCounter() *TPSCounter {
 	return &TPSCounter{
-		windows: make(map[string]*[60]tpsBucket),
+		windows: make(map[string]*tpsWindow),
 		now:     func() int64 { return time.Now().Unix() },
 	}
 }
 
-// Record increments the current-second bucket for a contestant.
-func (t *TPSCounter) Record(contestantID string) {
-	sec := t.now()
-	idx := sec % 60
+// RecordAt increments the event-time second bucket for a contestant.
+func (t *TPSCounter) RecordAt(contestantID string, eventSec int64) {
+	if eventSec <= 0 {
+		eventSec = t.now()
+	}
+	idx := ((eventSec % 60) + 60) % 60
+	wall := t.now()
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	w := t.windows[contestantID]
 	if w == nil {
-		w = new([60]tpsBucket)
+		w = &tpsWindow{maxEventSec: eventSec}
 		t.windows[contestantID] = w
 	}
-	b := &w[idx]
-	if b.sec != sec {
-		b.sec = sec
+	if eventSec > w.maxEventSec {
+		w.maxEventSec = eventSec
+	}
+	w.lastWallSec = wall
+	b := &w.buckets[idx]
+	if b.sec != eventSec {
+		b.sec = eventSec
 		b.count = 0
 	}
 	b.count++
 }
 
-// GetCurrentTPS returns the smoothed TPS over the five seconds before now.
-// Buckets whose tagged second falls outside that range count as zero.
+// GetCurrentTPS returns the smoothed event-time TPS over the five seconds
+// before maxEventSec. If no events have been recorded in the last 10 wall
+// seconds, it returns 0 so callers fall back to sustained average TPS.
 func (t *TPSCounter) GetCurrentTPS(contestantID string) float64 {
-	sec := t.now()
+	wall := t.now()
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	w := t.windows[contestantID]
-	if w == nil {
+	if w == nil || wall-w.lastWallSec > 10 {
 		return 0
 	}
+	sec := w.maxEventSec
 	var sum int64
 	for i := int64(1); i <= 5; i++ {
 		want := sec - i
-		b := w[((want)%60+60)%60]
+		b := w.buckets[((want%60)+60)%60]
 		if b.sec == want {
 			sum += b.count
 		}
@@ -77,18 +93,18 @@ func (t *TPSCounter) Reset(contestantID string) {
 	t.mu.Unlock()
 }
 
-// GetPeakTPS returns the highest single-second count within the trailing 60s
-// window. Buckets older than the window are ignored.
+// GetPeakTPS returns the highest single-second event-time count within the
+// trailing 60s window ending at maxEventSec.
 func (t *TPSCounter) GetPeakTPS(contestantID string) float64 {
-	sec := t.now()
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	w := t.windows[contestantID]
 	if w == nil {
 		return 0
 	}
+	sec := w.maxEventSec
 	var max int64
-	for _, b := range w {
+	for _, b := range w.buckets {
 		if b.sec > sec-60 && b.sec <= sec && b.count > max {
 			max = b.count
 		}

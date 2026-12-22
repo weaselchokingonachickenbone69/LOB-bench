@@ -94,9 +94,10 @@ func (wk *Worker) ProcessBuild(ctx context.Context, job BuildJob) {
 		return
 	}
 
-	// STEP 7 - health probe (30s, every 2s). Use host port for probing.
+	// STEP 7 - health probe (30s, every 2s). Clean up raw container/image on
+	// failure since Track() has not been called yet.
 	if !wk.waitHealthy(ctx, ip, port, 30*time.Second) {
-		_ = wk.cm.StopContainer(ctx, job.SubmissionID)
+		wk.cm.CleanupRaw(ctx, containerID, imageName)
 		wk.fail(ctx, job, "container did not become healthy")
 		return
 	}
