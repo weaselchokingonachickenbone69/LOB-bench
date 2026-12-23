@@ -27,6 +27,7 @@ type CircuitBreaker struct {
 	openedAt        time.Time
 	halfOpenOK      int
 	halfOpenProbing bool
+	probeStartedAt  time.Time
 	minTraffic      int
 	failureRate     float64
 	openCooldown    time.Duration
@@ -46,7 +47,9 @@ func NewCircuitBreaker() *CircuitBreaker {
 }
 
 // Allow reports whether a request may proceed. Only one probe request is
-// admitted at a time in HalfOpen state to prevent a thundering herd.
+// admitted at a time in HalfOpen state to prevent a thundering herd; if a
+// probe stalls without calling Record (e.g. canceled context), a new probe is
+// admitted after openCooldown so the breaker can never deadlock.
 func (cb *CircuitBreaker) Allow() bool {
 	cb.mu.Lock()
 	defer cb.mu.Unlock()
@@ -56,14 +59,16 @@ func (cb *CircuitBreaker) Allow() bool {
 			cb.state = HalfOpen
 			cb.halfOpenOK = 0
 			cb.halfOpenProbing = true
+			cb.probeStartedAt = time.Now()
 			return true
 		}
 		return false
 	case HalfOpen:
-		if cb.halfOpenProbing {
+		if cb.halfOpenProbing && time.Since(cb.probeStartedAt) < cb.openCooldown {
 			return false
 		}
 		cb.halfOpenProbing = true
+		cb.probeStartedAt = time.Now()
 		return true
 	default:
 		return true

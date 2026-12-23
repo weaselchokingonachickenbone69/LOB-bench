@@ -116,8 +116,8 @@ All bots share one HTTP/1.1 connection pool (`bots/http_client.go`), guarded by 
 
 ## 6. Telemetry Durability, ShadowBook & Scoring
 
-- **At-least-once strict durability & backpressure**: `ReorderBuffer` enforces a `20,000`-slot semaphore, retries failed `TimescaleWriter.WriteBatch` (`COPY`) calls with exponential backoff (`100ms`–`2s`), and commits only the highest offset per `(topic, partition)` after success. `Pipeline.ProcessBatch` deduplicates replays via `lastSeq`, writes before mutating aggregators, and rolls back correctness-phase books on write failure.
-- **Mid-test crash recovery**: `Pipeline` checkpoints `ShadowBook` bounds/new prices (`shadow:facts:<testID>`, `shadow:prices:<testID>`, 1h TTL) and `test_id`/`correctness_total` inside `metrics:<contestantID>`, hydrating them on restart so post-crash `PhaseLoad` fills preserve `correctness_rate = 1.0`.
+- **At-least-once strict durability & backpressure**: `ReorderBuffer` enforces a `20,000`-slot semaphore, retries failed `TimescaleWriter.WriteBatch` (`COPY`) calls with exponential backoff (`100ms`–`2s`), and commits only the highest offset per `(topic, partition)` after success. `Pipeline.ProcessBatch` deduplicates serialized `PhaseCorrectness` replays via `lastSeq` (never dropping out-of-order `PhaseLoad` tail latency or timeouts), writes before mutating aggregators, and rolls back correctness-phase books on write failure.
+- **Mid-test crash recovery**: `Pipeline` checkpoints `ShadowBook` bounds/new prices (`shadow:facts:<testID>`, `shadow:prices:<testID>`, 1h TTL) and `test_id`/`correctness_total`/`total_orders`/`valid_orders` inside `metrics:<contestantID>`, hydrating them on restart so post-crash `PhaseLoad` fills preserve both `correctness_rate = 1.0` and `MinValidOrders` eligibility.
 - **Event-time TPS & phase-split matching**: `TPSCounter.RecordAt` buckets orders by event timestamp (`evNs / 1e9`) so backlog drains never spike TPS; `PhaseLoad` skips full `OrderBook.ProcessOrder` matching, keeping ingester RSS at `15–60 MiB`.
 - **Query-time deduplication**: Historical endpoints in `services/telemetry-ingester/api/` wrap `latency_samples` queries in `WITH deduped AS (SELECT DISTINCT ON (sent_at_ns, bot_id, order_id) ...)` CTEs so at-least-once `COPY` replays never skew percentiles or counts.
 - **Composite Scoring Formula**:
@@ -142,19 +142,19 @@ All bots share one HTTP/1.1 connection pool (`bots/http_client.go`), guarded by 
 
 ## 8. Measured Benchmarks & Verification
 
-Verified against the live Docker Compose stack (8/8 tests `completed`, 0 timeouts, 0 load-phase hard violations across 2,101,193 total orders) on `fast-orderbook.cpp` (`epoll` reactor + `keep-alive` + `int64_t` cents + O(1) cancel + bounded 100k `filledOrderRing`), `sample-orderbook.cpp`, `slow-orderbook.cpp`, and `buggy-orderbook.cpp`:
+Verified against the live Docker Compose stack (7/7 tests `completed`, 0 timeouts, 0 load-phase hard violations across 1,731,626 total orders) on `fast-orderbook.cpp` (`epoll` reactor + `keep-alive` + `int64_t` cents + O(1) cancel + bounded 100k `filledOrderRing`), `sample-orderbook.cpp`, `slow-orderbook.cpp`, and `buggy-orderbook.cpp`:
 
 1. **4-Contestant Comparison (30s, 10 bots each)**:
-   - **Alice (`fast`)**: Score `100.00` | `1,913.0` event TPS | `P50 401 µs` | `P99 1,727 µs` | `100.0%` correct (`22/22`, `57,394` orders)
-   - **Dave (`buggy`)**: Score `58.86` | `1,320.0` event TPS | `P50 940 µs` | `P99 2,838 µs` | `54.5%` correct (`12/22`, `39,609` orders — penalized by serialized `correctness_phase`)
-   - **Bob (`sample`)**: Score `53.67` | `1,188.9` event TPS | `P50 1,117 µs` | `P99 4,033 µs` | `100.0%` correct (`22/22`, `35,671` orders)
-   - **Carol (`slow`)**: Score `20.00` | `828.6` event TPS | `P50 2,833 µs` | `P99 5,182 µs` | `100.0%` correct (`22/22`, `24,861` orders)
+   - **Alice (`fast`)**: Score `100.00` | `2,084.4` event TPS | `P50 359 µs` | `P99 1,450 µs` | `100.0%` correct (`22/22`, `62,548` orders)
+   - **Bob (`sample`)**: Score `60.85` | `1,394.6` event TPS | `P50 873 µs` | `P99 2,840 µs` | `100.0%` correct (`22/22`, `41,847` orders)
+   - **Dave (`buggy`)**: Score `58.80` | `1,359.1` event TPS | `P50 912 µs` | `P99 2,850 µs` | `54.5%` correct (`12/22`, `40,770` orders — penalized by serialized `correctness_phase`)
+   - **Carol (`slow`)**: Score `20.00` | `855.9` event TPS | `P50 2,789 µs` | `P99 5,036 µs` | `100.0%` correct (`22/22`, `25,680` orders)
 2. **200-Bot / 60s Stress Run (`fast-orderbook.cpp`)**:
-   - `1,461,735` stress orders delivered (`2,002,812` cumulative partition offset on p13), `30,492.2` peak live TPS, `24,359.6` event-time TPS (`23,382.0` wall TPS), `P50 880 µs`, `P90 2,457 µs`, `P99 6,074 µs`, `100.0%` (`22/22`) correctness, `0` hard violations, `0` timeouts, Kafka lag `0` across all active partitions.
-   - Memory footprint: `telemetry-ingester` **`60.27 MiB` stress peak / `15.45 MiB` idle** (down from `1.628 GiB` peak / `1.529 GiB` idle), `control-plane` `9.42 MiB`, `bot-fleet` `21.52 MiB`, `timescaledb` `1.371 GiB`.
+   - `1,158,298` stress orders delivered (`1,623,329` cumulative partition offset on p13), `19,300.9` event-time TPS (`18,526.3` wall TPS), `P50 1,320 µs`, `P90 3,528 µs`, `P99 8,612 µs` (full tail retained after scoping `lastSeq` dedup to `PhaseCorrectness`), `100.0%` (`22/22`) correctness, `0` hard violations, `0` timeouts, Kafka lag `0` across all active partitions.
+   - Memory footprint: `telemetry-ingester` **`13.11 MiB` idle** (down from `1.529 GiB` idle), `control-plane` `9.56 MiB`, `bot-fleet` `17.79 MiB`, `timescaledb` `1.187 GiB`.
 3. **Chaos & Security (`chaos-experiments.sh`, `container_escape_test.sh`, `pentest.sh`)**:
-   - `docker kill lob-bench-control-plane` mid-test (90s) recovered via guarded `ClaimRecovery` + direct sandbox `/health` probe and finished `completed` with `final_score=100.00` (`212,924` orders, `22/22` correct).
-   - `docker kill lob-bench-telemetry-ingester` mid-test (45s) hydrated `ShadowBook` liquidity facts + correctness counters from Redis, replayed uncommitted Kafka offsets cleanly to `lag=0`, and finished `completed` with `final_score=100.00` (`214,767` orders, `22/22` correct, `0` hard violations — fixing the prior `100 → 80` drop).
+   - `docker kill lob-bench-control-plane` mid-test (90s) recovered via guarded `ClaimRecovery` + direct sandbox `/health` probe and finished `completed` with `final_score=100.00` (`202,485` orders, `22/22` correct).
+   - `docker kill lob-bench-telemetry-ingester` mid-test (45s) hydrated `ShadowBook` liquidity facts plus correctness and `total_orders`/`valid_orders` checkpoints from Redis, replayed uncommitted Kafka offsets cleanly to `lag=0`, and finished `completed` with `final_score=100.00` (`199,998` orders, `22/22` correct, `0` hard violations — fixing the prior `100 → 80` drop).
    - Sandbox egress blocked, rootfs read-only, privileged mount denied by seccomp/`cap-drop=ALL`, and HTTP auth/validation checks (`401`/`404`/`400`) enforced.
 
 ---

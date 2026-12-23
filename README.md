@@ -87,36 +87,36 @@ control-plane (:8080) <---> TimescaleDB / Postgres 16 (submissions BYTEA, tests,
 
 ## Measured benchmarks
 
-Measured locally on the Docker Compose stack (single host, 4 Go services + 3 stores, post-hardening verification run — 8/8 tests `completed`, 0 timeouts, 0 load-phase hard violations across 2,101,193 total orders):
+Measured locally on the Docker Compose stack (single host, 4 Go services + 3 stores, post-hardening verification run — 7/7 tests `completed`, 0 timeouts, 0 load-phase hard violations across 1,731,626 total orders):
 
 ### Multi-contestant run (`scripts/local-dev/multi-contestant-test.sh`, 30s, 10 bots each)
 
 | Contestant | Submission | Rank | Composite Score | P50 (µs) | P90 (µs) | P99 (µs) | Event TPS | Orders | Correctness Rate |
 |---|---|---:|---:|---:|---:|---:|---:|---:|---:|
-| Alice | `testdata/fast-orderbook.cpp` | 1 | `100.00` | `401` | `755` | `1,727` | `1,913.0` | `57,394` | `100.0%` (`22/22`) |
-| Dave | `testdata/buggy-orderbook.cpp` | 2 | `58.86` | `940` | `1,479` | `2,838` | `1,320.0` | `39,609` | `54.5%` (`12/22`) |
-| Bob | `testdata/sample-orderbook.cpp` | 3 | `53.67` | `1,117` | `1,908` | `4,033` | `1,188.9` | `35,671` | `100.0%` (`22/22`) |
-| Carol | `testdata/slow-orderbook.cpp` | 4 | `20.00` | `2,833` | `3,702` | `5,182` | `828.6` | `24,861` | `100.0%` (`22/22`) |
+| Alice | `testdata/fast-orderbook.cpp` | 1 | `100.00` | `359` | `637` | `1,450` | `2,084.4` | `62,548` | `100.0%` (`22/22`) |
+| Bob | `testdata/sample-orderbook.cpp` | 2 | `60.85` | `873` | `1,494` | `2,840` | `1,394.6` | `41,847` | `100.0%` (`22/22`) |
+| Dave | `testdata/buggy-orderbook.cpp` | 3 | `58.80` | `912` | `1,524` | `2,850` | `1,359.1` | `40,770` | `54.5%` (`12/22`) |
+| Carol | `testdata/slow-orderbook.cpp` | 4 | `20.00` | `2,789` | `3,595` | `5,036` | `855.9` | `25,680` | `100.0%` (`22/22`) |
 
-*(All three honest baselines pass the expanded 22-order suite including best-price priority, FIFO time priority, and `ALREADY_FILLED`; Dave is penalized to `54.5%`.)*
+*(All three honest baselines pass the expanded 22-order suite including best-price priority, FIFO time priority, and `ALREADY_FILLED`; Dave is penalized to `54.5%` and drops below Bob.)*
 
 ### Stress benchmark (`scripts/local-dev/stress-test.sh`, `fast-orderbook.cpp`, 200 bots, 60s)
 
 | Metric | Measured Result |
 |---|---|
-| Total orders delivered (60s run) | `1,461,735` orders (`2,002,812` cumulative partition offset on p13) |
-| Peak live TPS / Event-time TPS (wall TPS) | `30,492.2` peak / `24,359.6` event-time (`23,382.0` wall) |
-| HTTP round-trip latency | `P50: 880 µs`, `P90: 2,457 µs`, `P99: 6,074 µs` |
+| Total orders delivered (60s run) | `1,158,298` orders (`1,623,329` cumulative partition offset on p13) |
+| Event-time TPS / Wall TPS | `19,300.9` event-time / `18,526.3` wall |
+| HTTP round-trip latency | `P50: 1,320 µs`, `P90: 3,528 µs`, `P99: 8,612 µs` *(full tail retained; `lastSeq` dedup applies only to `PhaseCorrectness`)* |
 | Correctness / hard violations / timeouts | `100.0%` (`22/22`) / `0` / `0` |
 | Kafka consumer lag (`telemetry-ingesters`) | `0` across all active partitions |
-| Container memory footprint (`docker stats`) | `telemetry-ingester`: `60.27 MiB` stress peak / `15.45 MiB` idle *(down from `1.628 GiB` / `1.529 GiB` before PhaseLoad matching bypass)*; `control-plane`: `9.42 MiB`; `bot-fleet`: `21.52 MiB`; `timescaledb`: `1.371 GiB` |
+| Container memory footprint (`docker stats`) | `telemetry-ingester`: `13.11 MiB` idle *(down from `1.529 GiB` before PhaseLoad matching bypass)*; `control-plane`: `9.56 MiB`; `bot-fleet`: `17.79 MiB`; `timescaledb`: `1.187 GiB` |
 
-*(During the standalone 200-bot stress run, Alice's `final_score=60.00` reflects min-max normalization against the 10-bot field: `40.0` TPS + `0.0` P99 + `20.0` correctness, since 200-bot P99 `6,074 µs` exceeded Carol's 10-bot P99 `5,182 µs`.)*
+*(During the standalone 200-bot stress run, Alice's `final_score=60.00` reflects min-max normalization against the 10-bot field: `40.0` TPS + `0.0` P99 + `20.0` correctness, since 200-bot P99 `8,612 µs` exceeded Carol's 10-bot P99 `5,036 µs`.)*
 
 ### Chaos & security verification
 
-- **`control_plane_kill_during_test` (90s)**: Killed `lob-bench-control-plane` via `docker kill` mid-test and restarted it; orphan recovery detected the stale heartbeat, claimed recovery conditionally (`status IN ('running','stopping')`), probed `/health` over `lob-bench-contestant-isolated`, re-armed the remaining timer, and finished with `status=completed`, `final_score=100.00` (`212,924` orders, `22/22` correct, `P50 194 µs`, `P99 445 µs`).
-- **`ingester_kill_during_test` (45s)**: Killed `lob-bench-telemetry-ingester` mid-test, let Kafka backlog build, restarted the ingester, hydrated `ShadowBook` liquidity facts and correctness counters from Redis checkpoints (`shadow:facts:*`, `shadow:prices:*`, `metrics:*`), replayed uncommitted Kafka offsets to `lag=0` with replay-safe `lastSeq` deduplication, and completed with `status=completed`, `final_score=100.00` (`214,767` orders, `22/22` correct, `0` hard violations, `P50 198 µs`, `P99 542 µs` — fixing the prior `100 → 80` drop).
+- **`control_plane_kill_during_test` (90s)**: Killed `lob-bench-control-plane` via `docker kill` mid-test and restarted it; orphan recovery detected the stale heartbeat, claimed recovery conditionally (`status IN ('running','stopping')`), probed `/health` over `lob-bench-contestant-isolated`, re-armed the remaining timer, and finished with `status=completed`, `final_score=100.00` (`202,485` orders, `22/22` correct, `P50 224 µs`, `P99 599 µs`).
+- **`ingester_kill_during_test` (45s)**: Killed `lob-bench-telemetry-ingester` mid-test, let Kafka backlog build, restarted the ingester, hydrated `ShadowBook` liquidity facts plus correctness and `total_orders`/`valid_orders` checkpoints from Redis (`shadow:facts:*`, `shadow:prices:*`, `metrics:*`), replayed uncommitted Kafka offsets to `lag=0` with correctness-only `lastSeq` deduplication, and completed with `status=completed`, `final_score=100.00` (`199,998` orders, `22/22` correct, `0` hard violations, `P50 257 µs`, `P99 680 µs` — fixing the prior `100 → 80` drop).
 - **Container & API security (`container_escape_test.sh`, `pentest.sh`)**: Verified external egress `BLOCKED`, rootfs `READONLY`, seccomp/`cap-drop=ALL` mount `BLOCKED`, and HTTP status enforcement (`401` missing/invalid/non-admin keys, `404` unknown resources, `400` invalid languages).
 
 ## Repository layout
@@ -257,7 +257,7 @@ Metrics are min-max normalized across qualified contestants (`valid_orders >= 10
 
 1. **Unified control-plane state machine (`control-plane/orchestrator/state_machine.go`)**: Postgres `CASStatus`/`CASStatusFrom` (`pending -> running -> stopping -> completed/failed`), a partial unique index (`uq_tests_one_active_per_contestant`), and guarded `ClaimRecovery` eliminate `START_TEST` and concurrent-launch races. `DISPATCH_TEST` and `STOP_TEST` share the `contestant_id` partition key.
 2. **JSON over 3 Kafka topics**: `build-jobs`, `test-commands`, and `bot-telemetry` carry explicit JSON payloads across the 4 Go services without generated Protobuf drift.
-3. **Synchronous `CopyFrom`, backpressure & Redis checkpointing (`telemetry-ingester`)**: `ReorderBuffer` bounds memory with a `20,000`-slot semaphore, retries failed `pgx.CopyFrom` batches with exponential backoff (`100ms`–`2s`), and commits only the highest offset per `(topic, partition)` after persistence succeeds. `Pipeline.ProcessBatch` deduplicates replays with `lastSeq`, commits `ShadowBook` liquidity facts (`shadow:facts:*`, `shadow:prices:*`) and correctness totals to Redis, and historical queries deduplicate replays with `DISTINCT ON (sent_at_ns, bot_id, order_id)`.
+3. **Synchronous `CopyFrom`, backpressure & Redis checkpointing (`telemetry-ingester`)**: `ReorderBuffer` bounds memory with a `20,000`-slot semaphore, retries failed `pgx.CopyFrom` batches with exponential backoff (`100ms`–`2s`), and commits only the highest offset per `(topic, partition)` after persistence succeeds. `Pipeline.ProcessBatch` deduplicates serialized `PhaseCorrectness` replays with `lastSeq` (leaving concurrent `PhaseLoad` tails/timeouts untouched), checkpoints `ShadowBook` liquidity facts (`shadow:facts:*`, `shadow:prices:*`) plus correctness and `total_orders`/`valid_orders` counters to Redis, and historical queries deduplicate replays with `DISTINCT ON (sent_at_ns, bot_id, order_id)`.
 4. **Phase-split validation, event-time TPS & O(1) order books**: Skipping full `ShadowBook` matching during `PhaseLoad` cut `telemetry-ingester` RSS from `1.53 GiB` to `15–60 MiB`; event-time `TPSCounter` eliminates backlog drain bursts; `fast-orderbook.cpp` uses an `epoll` keep-alive loop, `int64_t` price keys, O(1) iterator cancels, and a bounded 100k `filledOrderRing`.
 5. **Redis leader-guarded scoring & non-blocking WS fan-out**: A short Redis `SETNX` lock (`lock:leaderboard_scorer`) lets horizontally scaled `control-plane` pods compute once per tick, broadcast via `leaderboard:updates`, and drop slow WebSocket clients without blocking peers.
 

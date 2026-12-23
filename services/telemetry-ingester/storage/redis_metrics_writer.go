@@ -132,20 +132,22 @@ func (w *RedisMetricsWriter) LoadShadowFacts(ctx context.Context, testID string)
 	return minAsk, maxBid, prices, found, nil
 }
 
-// LoadAggregatorCheckpoint restores correctness counters from metrics:<contestantID>
-// when its stored test_id matches testID.
-func (w *RedisMetricsWriter) LoadAggregatorCheckpoint(ctx context.Context, contestantID, testID string) (correctOrders, correctnessTotal, hardViolations int64, matched bool, err error) {
+// LoadAggregatorCheckpoint restores correctness and order-count checkpoints
+// from metrics:<contestantID> when its stored test_id matches testID.
+func (w *RedisMetricsWriter) LoadAggregatorCheckpoint(ctx context.Context, contestantID, testID string) (correctOrders, correctnessTotal, hardViolations, totalOrders, validOrders int64, matched bool, err error) {
 	if w.redis == nil || contestantID == "" || testID == "" {
-		return 0, 0, 0, false, nil
+		return 0, 0, 0, 0, 0, false, nil
 	}
 	m, err := w.redis.HGetAll(ctx, "metrics:"+contestantID).Result()
 	if err != nil || len(m) == 0 || m["test_id"] != testID {
-		return 0, 0, 0, false, err
+		return 0, 0, 0, 0, 0, false, err
 	}
 	correctOrders, _ = strconv.ParseInt(m["correct_orders"], 10, 64)
 	correctnessTotal, _ = strconv.ParseInt(m["correctness_total"], 10, 64)
 	hardViolations, _ = strconv.ParseInt(m["hard_violations"], 10, 64)
-	return correctOrders, correctnessTotal, hardViolations, correctnessTotal > 0, nil
+	totalOrders, _ = strconv.ParseInt(m["total_orders"], 10, 64)
+	validOrders, _ = strconv.ParseInt(m["valid_orders"], 10, 64)
+	return correctOrders, correctnessTotal, hardViolations, totalOrders, validOrders, correctnessTotal > 0 || totalOrders > 0, nil
 }
 
 // PublishBehavior records a contestant's behaviour classification.

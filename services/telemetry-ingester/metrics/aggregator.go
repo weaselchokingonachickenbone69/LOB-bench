@@ -64,13 +64,22 @@ func NewAggregator(contestantID string, tps *TPSCounter) *Aggregator {
 // TestID returns the test identifier bound to this aggregator.
 func (a *Aggregator) TestID() string { return a.testID }
 
-// Hydrate restores persisted correctness counters after a telemetry-ingester
-// restart so post-crash load-phase events preserve the pre-crash correctness rate.
-func (a *Aggregator) Hydrate(correctOrders, correctnessTotal, hardViolations int64) {
+// Hydrate restores persisted correctness and order-count checkpoints after a
+// telemetry-ingester restart so post-crash load-phase events preserve both the
+// pre-crash correctness rate and MinValidOrders eligibility.
+func (a *Aggregator) Hydrate(correctOrders, correctnessTotal, hardViolations, totalOrders, validOrders int64) {
 	if correctnessTotal > a.correctnessTotal.Load() {
 		a.correctnessTotal.Store(correctnessTotal)
 		a.correctOrders.Store(correctOrders)
 		a.hardViolations.Store(hardViolations)
+	}
+	if totalOrders > a.totalOrders.Load() {
+		a.totalOrders.Store(totalOrders)
+		timedOut := totalOrders - validOrders
+		if timedOut < 0 {
+			timedOut = 0
+		}
+		a.timedOutOrders.Store(timedOut)
 	}
 }
 

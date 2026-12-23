@@ -111,3 +111,44 @@ func TestPipelineProcessBatch_SkipsDuplicateReplay(t *testing.T) {
 		t.Fatalf("duplicate replay should not double-count: want 1 got %d", snap.TotalOrders)
 	}
 }
+
+func TestPipelineProcessBatch_DoesNotDropLateLoadEventsOrTimeouts(t *testing.T) {
+	tw := storage.NewTimescaleWriter(nil, 100, slog.Default())
+	p := NewPipeline(tw, nil, slog.Default())
+
+	// Fast batch flushes first with seq 5000.
+	fast := []model.TelemetryEvent{
+		{
+			ContestantID: "alice", TestID: "t_tail", Phase: model.PhaseLoad,
+			OrderID: "fast_1", OrderType: "LIMIT_SELL", Price: 100, Quantity: 5, SequenceNumber: 5000,
+			SentAtNs: 5_000_000_000, LatencyUs: 200, ActualFill: model.Fill{Status: "PENDING"},
+		},
+	}
+	if err := p.ProcessBatch(fast); err != nil {
+		t.Fatalf("fast batch failed: %v", err)
+	}
+
+	// Late slow/timeout order (seq 1000) arrives in a later batch and must be retained.
+	late := []model.TelemetryEvent{
+		{
+			ContestantID: "alice", TestID: "t_tail", Phase: model.PhaseLoad,
+			OrderID: "slow_1", OrderType: "LIMIT_BUY", Price: 100, Quantity: 5, SequenceNumber: 1000,
+			SentAtNs: 1_000_000_000, LatencyUs: 5_000_000, TimedOut: true, ActualFill: model.Fill{},
+		},
+	}
+	if err := p.ProcessBatch(late); err != nil {
+		t.Fatalf("late batch failed: %v", err)
+	}
+
+	snap := p.registry.Get("alice").GetSnapshot()
+	if snap.TotalOrders != 2 {
+		t.Fatalf("late load timeout was dropped: want TotalOrders=2 got %d", snap.TotalOrders)
+	}
+	if snap.ValidOrders != 1 {
+		t.Fatalf("want ValidOrders=1 (fast only, timeout counted), got %d", snap.ValidOrders)
+	}
+	// 2-significant-digit HDR histogram reports the lower bucket bound (~4,980,736 µs) for 5s.
+	if snap.P99LatencyUs < 4_900_000 {
+		t.Fatalf("want P99 to include 5s timeout sample, got %d us", snap.P99LatencyUs)
+	}
+}

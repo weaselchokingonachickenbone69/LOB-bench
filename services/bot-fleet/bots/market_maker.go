@@ -20,7 +20,10 @@ func runMarketMaker(ctx context.Context, botID string, d Deps) {
 			return
 		case <-time.After(jitter(10*time.Millisecond, 0.3)):
 		}
-		if !d.allowBreaker() {
+		needAction := buyID == "" || sellID == "" ||
+			time.Since(buyAt) > 200*time.Millisecond ||
+			time.Since(sellAt) > 200*time.Millisecond
+		if !needAction || !d.allowBreaker() {
 			continue
 		}
 

@@ -90,6 +90,9 @@ func (wk *Worker) ProcessBuild(ctx context.Context, job BuildJob) {
 	// STEP 6 - launch sandbox.
 	containerID, ip, port, err := launchSandbox(ctx, wk.docker, wk.cfg, imageName, job.SubmissionID)
 	if err != nil {
+		if containerID != "" {
+			wk.cm.CleanupRaw(ctx, containerID, imageName)
+		}
 		wk.fail(ctx, job, "sandbox launch failed: "+err.Error())
 		return
 	}

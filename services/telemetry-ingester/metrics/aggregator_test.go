@@ -116,3 +116,17 @@ func TestRegistry_ResetsPerTestID(t *testing.T) {
 		t.Fatal("expected nil for superseded test-1")
 	}
 }
+
+func TestAggregatorHydrate_RestoresCountsAndEligibility(t *testing.T) {
+	r := NewRegistry()
+	a := r.GetForTest("c1", "t-crash")
+	a.Hydrate(22, 22, 0, 5000, 4990)
+
+	s := a.GetSnapshot()
+	if s.TotalOrders != 5000 || s.ValidOrders != 4990 {
+		t.Fatalf("want total=5000 valid=4990, got total=%d valid=%d", s.TotalOrders, s.ValidOrders)
+	}
+	if s.CorrectOrders != 22 || s.CorrectnessEvents != 22 || s.CorrectnessRate != 1.0 {
+		t.Fatalf("unexpected correctness checkpoint: %+v", s)
+	}
+}

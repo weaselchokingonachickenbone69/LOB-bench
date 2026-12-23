@@ -54,14 +54,14 @@ func (p *Pipeline) hydrateKey(ctx context.Context, key shadowbook.BookKey) {
 		book := p.validator.GetOrCreateBook(key)
 		book.HydrateFacts(minAsk, maxBid, prices)
 	}
-	co, ct, hv, matched, err := p.redis.LoadAggregatorCheckpoint(ctx, key.ContestantID, key.TestID)
+	co, ct, hv, total, valid, matched, err := p.redis.LoadAggregatorCheckpoint(ctx, key.ContestantID, key.TestID)
 	if err != nil {
 		if p.logger != nil {
 			p.logger.Warn("load aggregator checkpoint failed", "test_id", key.TestID, "error", err)
 		}
 	} else if matched {
 		if agg := p.registry.GetForTest(key.ContestantID, key.TestID); agg != nil {
-			agg.Hydrate(co, ct, hv)
+			agg.Hydrate(co, ct, hv, total, valid)
 		}
 	}
 }
@@ -77,8 +77,12 @@ func (p *Pipeline) ProcessBatch(events []model.TelemetryEvent) error {
 	hasCorrectness := make(map[shadowbook.BookKey]bool)
 	for _, e := range events {
 		k := shadowbook.BookKey{ContestantID: e.ContestantID, TestID: e.TestID}
-		if e.SequenceNumber > 0 && e.SequenceNumber <= p.lastSeq[k] {
-			continue // skip duplicate replay
+		// Only apply monotonic sequence dedup to the serialized correctness
+		// phase. In concurrent PhaseLoad, slow orders (>100ms) and timeouts
+		// (5000ms) legitimately arrive in later batches with sequence numbers
+		// lower than already-flushed fast orders.
+		if e.Phase == model.PhaseCorrectness && e.SequenceNumber > 0 && e.SequenceNumber <= p.lastSeq[k] {
+			continue // skip duplicate correctness replay
 		}
 		byKey[k] = append(byKey[k], e)
 		if e.Phase == model.PhaseCorrectness {
@@ -115,7 +119,7 @@ func (p *Pipeline) ProcessBatch(events []model.TelemetryEvent) error {
 		results := p.validator.ValidateBatch(evs)
 		var maxSeq int64
 		for i, e := range evs {
-			if e.SequenceNumber > maxSeq {
+			if e.Phase == model.PhaseCorrectness && e.SequenceNumber > maxSeq {
 				maxSeq = e.SequenceNumber
 			}
 			samples = append(samples, storage.LatencySample{
